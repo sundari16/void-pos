@@ -199,6 +199,17 @@ def test_a_short_admin_token_is_refused_at_startup() -> None:
     assert Settings(_env_file=None, admin_token="  ").admin_token is None  # type: ignore[call-arg]
 
 
+def test_a_hosted_postgres_url_uses_the_psycopg_driver() -> None:
+    def url(value: str) -> str:
+        return Settings(_env_file=None, database_url=value).database_url  # type: ignore[call-arg]
+
+    neon = "u:p@ep-x.ap-southeast-2.aws.neon.tech/neondb?sslmode=require"
+    assert url(f"postgresql://{neon}") == f"postgresql+psycopg://{neon}"
+    assert url("postgres://u@h/db") == "postgresql+psycopg://u@h/db"
+    assert url("postgresql+psycopg://localhost/void_pos") == "postgresql+psycopg://localhost/void_pos"
+    assert url("sqlite://") == "sqlite://"
+
+
 def test_a_re_paired_till_resumes_its_numbering(ctx: Ctx) -> None:
     c, venue, _ = ctx
     me = c.get("/devices/me", headers=auth(venue.token)).json()

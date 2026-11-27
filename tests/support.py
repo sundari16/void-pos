@@ -21,7 +21,7 @@ from sqlalchemy.pool import NullPool, StaticPool
 from void_pos.api.deps import get_printer, get_session
 from void_pos.api.ratelimit import AttemptLimiter, get_pairing_limiter, get_pin_limiter
 from void_pos.clock import utcnow
-from void_pos.config import Settings, get_settings
+from void_pos.config import Settings, get_settings, normalize_database_url
 from void_pos.devices import hash_secret
 from void_pos.ids import new_ulid
 from void_pos.main import app
@@ -45,6 +45,7 @@ def dispose_engines() -> None:
 def make_engine() -> Engine:
     url = os.environ.get("VOIDPOS_TEST_DATABASE_URL")
     if url:
+        url = normalize_database_url(url)
         schema = f"test_{new_ulid().lower()}"
         bootstrap = create_engine(url)
         with bootstrap.begin() as conn:

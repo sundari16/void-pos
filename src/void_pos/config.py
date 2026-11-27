@@ -8,6 +8,15 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 MIN_ADMIN_TOKEN_LENGTH = 24
 
 
+def normalize_database_url(url: str) -> str:
+    """Point a plain ``postgres://`` / ``postgresql://`` URL (what Neon and most hosts hand
+    out) at the psycopg 3 driver this project installs; anything else is left as given."""
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix) :]
+    return url
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="VOIDPOS_", env_file=".env", extra="ignore")
 
@@ -109,6 +118,11 @@ class Settings(BaseSettings):
     @classmethod
     def _blank_is_unset(cls, value: Any) -> Any:
         return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("database_url")
+    @classmethod
+    def _psycopg_driver(cls, value: str) -> str:
+        return normalize_database_url(value)
 
     @field_validator("admin_token")
     @classmethod

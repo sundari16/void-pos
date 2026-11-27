@@ -17,6 +17,10 @@ the project is commercial): one always-on machine at the venue runs everything w
 `docker compose`; see [self-host.md](self-host.md). This stays as the open core's
 self-host option, and it is the same server code the cloud will run.
 
+**Cloud database (started 27 Nov 2026).** The cloud system of record's database is Lakebase
+Postgres on Neon's Free plan, in Sydney, with the open-core and hosted schemas migrated.
+Nothing serves traffic from it yet. See [neon.md](neon.md).
+
 | Service | What it is | Talks to |
 |---|---|---|
 | `web` | Next.js till, standalone server | proxies `/api/*` to `api` |
