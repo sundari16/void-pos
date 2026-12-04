@@ -14,6 +14,7 @@ from ..clock import local_date
 from ..commands import Command
 from ..config import Settings, get_settings
 from ..devices import get_location
+from ..dining import floor
 from ..errors import Conflict, InvalidRequest, ServiceUnavailable, VoidPosError
 from ..events.payloads import AdjustmentIn
 from ..export import export_csv, export_location
@@ -74,6 +75,7 @@ from .schemas import (
     StripeConfigOut,
     StripeIntentOut,
     StripeIntentRequest,
+    TableStatusOut,
     VoidRequest,
     VoidResponse,
 )
@@ -126,6 +128,20 @@ def read_orders(
         limit=limit,
     )
     return [OrderSummary.of(view) for view in order_views(session, orders)]
+
+
+@router.get(
+    "/locations/{location_id}/tables", response_model=list[TableStatusOut], tags=["dine-in"]
+)
+def read_tables(
+    location_id: str, session: SessionDep, principal: PrincipalDep
+) -> list[TableStatusOut]:
+    """The floor: every table, area by area, with the unsettled orders sitting at it."""
+    principal.require_location(location_id)
+    statuses = floor(session, location_id)
+    seated = [order for status in statuses for order in status.orders]
+    views = {view.order.id: view for view in order_views(session, seated)}
+    return [TableStatusOut.of(status, views) for status in statuses]
 
 
 @router.post("/orders/{order_id}/lines", response_model=OrderResponse, tags=["orders"])

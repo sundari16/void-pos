@@ -1,8 +1,8 @@
 """The public storefront API (``/online/*``): browse, order, pay, loyalty, history.
 
 No bearer token — this is what a customer's browser calls. Orders go onto the ``web``
-channel through the location's web device and into the same pipeline as the tills. The
-whole router 404s when ``online_ordering_enabled`` is off.
+channel (or ``qr``, from a table's code) through the location's web device and into the
+same pipeline as the tills. The whole router 404s when ``online_ordering_enabled`` is off.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from ..config import Settings, get_settings
 from ..crm import customer_orders, get_customer
 from ..devices import get_location
+from ..dining import table_at
 from ..errors import NotFound, ServiceUnavailable
 from ..loyalty import balance as loyalty_balance
 from ..loyalty import rules_from_settings
@@ -27,7 +28,8 @@ from ..online import (
 )
 from ..orders import order_view, order_views
 from ..payments.stripe import StripeApi
-from .deps import get_session, get_stripe
+from ..printing import Printer, Rasterizer
+from .deps import get_printer, get_rasterizer, get_session, get_stripe
 from .online_schemas import (
     CustomerOrdersOut,
     LoyaltyBalanceOut,
@@ -35,6 +37,7 @@ from .online_schemas import (
     OnlineOrderOut,
     PlaceWebOrderRequest,
     StorefrontOut,
+    StorefrontTable,
     WebOrderOut,
     WebPaymentOut,
     WebPayRequest,
@@ -46,6 +49,8 @@ from .schemas import OrderSummary, TillMenuOut
 SessionDep = Annotated[Session, Depends(get_session)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 StripeDep = Annotated[StripeApi | None, Depends(get_stripe)]
+PrinterDep = Annotated[Printer | None, Depends(get_printer)]
+RasterizerDep = Annotated[Rasterizer | None, Depends(get_rasterizer)]
 
 
 def require_online(settings: SettingsDep) -> None:
@@ -65,10 +70,19 @@ def _stripe_or_503(stripe: StripeApi | None) -> StripeApi:
 
 
 @router.get("/locations/{location_id}", response_model=StorefrontOut)
-def storefront(location_id: str, session: SessionDep, settings: SettingsDep) -> StorefrontOut:
-    """The location's menu plus what the storefront can do here (pay online, loyalty)."""
+def storefront(
+    location_id: str, session: SessionDep, settings: SettingsDep, table: str | None = None
+) -> StorefrontOut:
+    """The location's menu plus what the storefront can do here (pay online, loyalty).
+    ``table`` is the id from a table's QR code: the storefront then orders to that table."""
     location = get_location(session, location_id)
+    seated = table_at(session, location_id, table) if table is not None else None
     return StorefrontOut(
+        table=(
+            StorefrontTable(id=seated.id, label=seated.label, area=seated.area)
+            if seated is not None
+            else None
+        ),
         location_id=location.id,
         location_name=location.business_name or location.name,
         timezone=location.timezone,
@@ -80,7 +94,12 @@ def storefront(location_id: str, session: SessionDep, settings: SettingsDep) -> 
 
 @router.post("/locations/{location_id}/orders", response_model=WebOrderOut)
 def place(
-    location_id: str, body: PlaceWebOrderRequest, session: SessionDep, settings: SettingsDep
+    location_id: str,
+    body: PlaceWebOrderRequest,
+    session: SessionDep,
+    settings: SettingsDep,
+    printer: PrinterDep,
+    rasterizer: RasterizerDep,
 ) -> WebOrderOut:
     result = place_web_order(
         session,
@@ -96,6 +115,9 @@ def place(
         customer_note=body.customer_note,
         lines=body.lines,
         redeem_points=body.redeem_points,
+        table_id=body.table_id,
+        printer=printer,
+        rasterizer=rasterizer,
     )
     session.commit()
     return WebOrderOut.of(result, order_view(session, result.order))

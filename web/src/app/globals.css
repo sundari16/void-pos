@@ -56,4 +56,15 @@ button {
     left: 0;
     width: 80mm;
   }
+  /* The back office's table QR codes: the sheet of codes, at the page's own width. */
+  .qr-print,
+  .qr-print * {
+    visibility: visible;
+  }
+  .qr-print {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+  }
 }

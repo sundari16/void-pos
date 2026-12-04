@@ -42,6 +42,7 @@ import { AdjustPanel, type NewAdjustment } from "@/components/AdjustPanel";
 import { ItemDialog } from "@/components/ItemDialog";
 import { MenuGrid } from "@/components/MenuGrid";
 import { OpenOrders } from "@/components/OpenOrders";
+import { TablesPanel } from "@/components/TablesPanel";
 import { OrderTicket } from "@/components/OrderTicket";
 import { PairTill } from "@/components/PairTill";
 import { PaymentPanel } from "@/components/PaymentPanel";
@@ -109,6 +110,7 @@ export default function PosPage() {
   const [busy, setBusy] = useState<Busy>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showOpen, setShowOpen] = useState(false);
+  const [showTables, setShowTables] = useState(false);
   const [showReceipt, setShowReceipt] = useState(false);
   const [pinAsk, setPinAsk] = useState<PinAsk | null>(null);
   const [removing, setRemoving] = useState<OrderLineOut | null>(null);
@@ -173,6 +175,11 @@ export default function PosPage() {
 
   const loadOpenOrders = useCallback(
     () => (token && locationId ? api.openOrders(token, locationId) : Promise.resolve([])),
+    [token, locationId],
+  );
+
+  const loadTables = useCallback(
+    () => (token && locationId ? api.tables(token, locationId) : Promise.resolve([])),
     [token, locationId],
   );
 
@@ -545,9 +552,22 @@ export default function PosPage() {
     if (leaveCurrent()) reset(null);
   }
 
+  /** Start a new dine-in order at a table picked from the floor. */
+  function seatAt(label: string) {
+    if (placed === null && pendingPlace.current !== null) return; // still being placed
+    if (placed !== null) {
+      if (!leaveCurrent()) return;
+      reset(null);
+    }
+    setShowTables(false);
+    setFulfillment("dine_in");
+    setTable(label);
+  }
+
   async function openOrder(id: string) {
     if (!till || !leaveCurrent()) return;
     setShowOpen(false);
+    setShowTables(false);
     setBusy("open");
     try {
       reset({ order: await api.getOrder(till.token, id) });
@@ -578,6 +598,13 @@ export default function PosPage() {
             className="rounded-xl border border-border bg-surface px-3 py-2 text-sm font-semibold hover:border-accent disabled:opacity-40"
           >
             Open orders
+          </button>
+          <button
+            onClick={() => setShowTables(true)}
+            disabled={busy !== null}
+            className="rounded-xl border border-border bg-surface px-3 py-2 text-sm font-semibold hover:border-accent disabled:opacity-40"
+          >
+            Tables
           </button>
           <button
             onClick={() => setSoldOutMode((on) => !on)}
@@ -874,6 +901,14 @@ export default function PosPage() {
           load={loadOpenOrders}
           onPick={(o) => void openOrder(o.id)}
           onClose={() => setShowOpen(false)}
+        />
+      )}
+      {showTables && (
+        <TablesPanel
+          load={loadTables}
+          onSeat={(t) => seatAt(t.label)}
+          onPick={(o) => void openOrder(o.id)}
+          onClose={() => setShowTables(false)}
         />
       )}
       {showReceipt && order && (

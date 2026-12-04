@@ -51,8 +51,10 @@ export function createOnlineApi(
   }
 
   return {
-    storefront(locationId: string): Promise<Storefront> {
-      return request(`/locations/${locationId}`);
+    /** With `tableId` (from a table's QR code) the storefront orders to that table. */
+    storefront(locationId: string, tableId?: string): Promise<Storefront> {
+      const table = tableId ? `?table=${encodeURIComponent(tableId)}` : "";
+      return request(`/locations/${encodeURIComponent(locationId)}${table}`);
     },
     placeOrder(locationId: string, body: PlaceWebOrderRequest): Promise<WebOrder> {
       return request(`/locations/${locationId}/orders`, { method: "POST", body });

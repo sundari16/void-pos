@@ -240,6 +240,30 @@ Two directions, run either or both:
 Anyone a sync can't match by name is reported and skipped, never guessed. Run `--dry-run`
 first either way.
 
+## Tables and QR ordering
+
+**Back office → Tables** holds the venue's table layout: each table has a number or name,
+an optional area (Inside, Patio) and seats. Type a range such as `1-12` to add several at
+once.
+
+On a till, **Tables** shows every table by area and what is open on each. Tap a free table
+to start a dine-in order there; tap an order to carry on with it (add items, take payment).
+A table is free again once its order is paid or voided. Typing the table on an order still
+works, with or without a layout.
+
+Each table has a QR code (**QR code** on its row, or **Print all QR codes** for a sheet to
+cut up). A customer scans it, orders from their phone and gives a name and a phone number
+or email. The order is dine-in at that table and goes straight to the kitchen screen and
+printer; it shows on the till under **Tables** and **Open orders**, and the customer pays at
+the counter (or by card on their phone when Stripe is set up). If the kitchen printer can't
+be reached the order is kept and shows on the till as not sent.
+
+The codes carry the web address at the top of the Tables page, so set it before printing:
+it must be an address a customer's phone can open. On the venue's own network that is the
+address the tills use (`http://<venue machine>:3000`), which works for phones on the shop
+Wi-Fi only. Customers on mobile data need the venue's web address to be public. Removing a
+table stops its code working; renaming a table keeps it.
+
 ## Kitchen screen
 
 A venue with no kitchen printer runs its kitchen from a screen: any tablet, phone or old

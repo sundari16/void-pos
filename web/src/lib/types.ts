@@ -159,6 +159,21 @@ export interface OrderSummary {
   unsent_lines: number;
 }
 
+/** A table in the venue's layout. Its id is what the table's QR code carries. */
+export interface DiningTable {
+  id: string;
+  location_id: string;
+  /** "12", "Patio 3": what orders at the table carry as their table label. */
+  label: string;
+  area: string | null;
+  seats: number | null;
+}
+
+/** A table on the floor view (GET /locations/{id}/tables), with its unsettled orders. */
+export interface TableStatus extends DiningTable {
+  orders: OrderSummary[];
+}
+
 /** The whole order (place, add items, read). */
 export interface OrderResponse extends OrderSummary {
   lines: OrderLineOut[];

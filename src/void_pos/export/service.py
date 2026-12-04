@@ -20,6 +20,7 @@ from ..clock import as_aware
 from ..errors import NotFound
 from ..models import (
     Customer,
+    DiningTable,
     Location,
     LoyaltyLedger,
     MenuChange,
@@ -67,6 +68,9 @@ def export_location(session: Session, location_id: str) -> dict[str, Any]:
     staff = session.scalars(
         select(Staff).where(Staff.location_id == location_id).order_by(Staff.name)
     ).all()
+    tables = session.scalars(
+        select(DiningTable).where(DiningTable.location_id == location_id).order_by(DiningTable.id)
+    ).all()
     changes = session.scalars(
         select(MenuChange)
         .where(MenuChange.location_id == location_id)
@@ -109,6 +113,9 @@ def export_location(session: Session, location_id: str) -> dict[str, Any]:
         # Who works here; PIN hashes stay behind.
         "staff": [
             {"id": p.id, "name": p.name, "role": p.role, "active": p.active} for p in staff
+        ],
+        "tables": [
+            {"id": t.id, "label": t.label, "area": t.area, "seats": t.seats} for t in tables
         ],
         "menu": {
             "items": [_menu_item(i) for i in items],

@@ -1,11 +1,11 @@
-"""Venue setup, admin only: locations, tills and their pairing codes, staff."""
+"""Venue setup, admin only: locations, tills and their pairing codes, staff, tables."""
 
 from __future__ import annotations
 
 from datetime import timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
 from ..config import Settings, get_settings
@@ -18,6 +18,7 @@ from ..devices import (
     register_device,
     revoke_device,
 )
+from ..dining import create_table, delete_table, list_tables, update_table
 from ..marketing import make_sender, send_campaign
 from ..receipts import update_venue
 from ..staff import create_staff, deactivate_staff, list_staff, set_pin
@@ -36,6 +37,9 @@ from .schemas import (
     SendResultOut,
     StaffIn,
     StaffOut,
+    TableIn,
+    TableOut,
+    TablePatch,
     VenueDetailsIn,
 )
 
@@ -147,6 +151,40 @@ def deactivate(staff_id: str, session: SessionDep, _: AdminDep) -> StaffOut:
     person = deactivate_staff(session, staff_id)
     session.commit()
     return StaffOut.model_validate(person)
+
+
+@router.post(
+    "/locations/{location_id}/tables", response_model=TableOut, status_code=status.HTTP_201_CREATED
+)
+def add_table(location_id: str, body: TableIn, session: SessionDep, _: AdminDep) -> TableOut:
+    table = create_table(
+        session, location_id=location_id, label=body.label, area=body.area, seats=body.seats
+    )
+    session.commit()
+    return TableOut.model_validate(table)
+
+
+@router.get("/locations/{location_id}/tables", response_model=list[TableOut])
+def read_tables(location_id: str, session: SessionDep, _: AdminDep) -> list[TableOut]:
+    return [TableOut.model_validate(t) for t in list_tables(session, location_id)]
+
+
+@router.patch("/tables/{table_id}", response_model=TableOut)
+def change_table(table_id: str, body: TablePatch, session: SessionDep, _: AdminDep) -> TableOut:
+    fields = body.model_dump(exclude_unset=True)
+    if fields.get("label") is None:
+        fields.pop("label", None)
+    table = update_table(session, table_id, fields)
+    session.commit()
+    return TableOut.model_validate(table)
+
+
+@router.delete("/tables/{table_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_table(table_id: str, session: SessionDep, _: AdminDep) -> Response:
+    """Remove a table: its QR code stops working. Past orders keep the label."""
+    delete_table(session, table_id)
+    session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/locations/{location_id}/campaigns", response_model=CampaignResultOut)

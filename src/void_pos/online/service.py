@@ -1,9 +1,13 @@
-"""The storefront write path: place and pay a customer ``web`` order.
+"""The storefront write path: place and pay a customer ``web`` order, or a ``qr`` order
+from a table.
 
 An online order flows through the very same pipeline a till uses — ``place_order``,
 ``pay_order``, the loyalty ledger — driven by the location's web device rather than a
 paired till. All of it is idempotent on the customer-minted ``order_id``: a double-submit
 returns the order already placed, never a second one.
+
+An order from a table's QR code is dine-in at that table and goes straight to the kitchen:
+the customer is already sitting down, and nobody at the counter is waiting to send it.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from ..commands import Command
 from ..config import Settings
 from ..crm import upsert_customer
 from ..devices import get_location, next_order_number
+from ..dining import table_at
 from ..errors import Conflict, InvalidRequest, NotFound, VoidPosError
 from ..events import OrderPlaced
 from ..events.payloads import OrderLineIn
@@ -35,11 +40,15 @@ from ..loyalty import (
     rules_from_settings,
 )
 from ..models import Customer, Device, LoyaltyLedger, Order, Payment
-from ..orders import get_order, place_order
+from ..orders import get_order, place_order, send_to_kitchen
 from ..payments import LoyaltyProvider, pay_order
 from ..payments.service import PaymentOutcome
 from ..payments.stripe import RELEASE_ON, StripeApi, StripeProvider, release
+from ..printing import Printer, PrinterUnavailable, Rasterizer
 from .device import web_device
+
+# The storefront's own channels: a customer ordering ahead, or from a table's QR code.
+STOREFRONT_CHANNELS = frozenset({"web", "qr"})
 
 
 @dataclass(frozen=True)
@@ -74,28 +83,39 @@ def place_web_order(
     phone: str | None,
     email: str | None,
     marketing_opt_in: bool,
-    fulfillment: Literal["pickup", "delivery"],
+    fulfillment: Literal["pickup", "delivery", "dine_in"],
     delivery_address: str | None,
     customer_note: str | None,
     lines: list[OrderLineIn],
     redeem_points: int = 0,
+    table_id: str | None = None,
+    printer: Printer | None = None,
+    rasterizer: Rasterizer | None = None,
 ) -> WebOrderResult:
     """Place a ``web`` order into the pipeline, capture the customer, and apply loyalty.
 
     The order is checked against the live menu (``place_order``'s rules), so an item that
     isn't on sale is refused just as it would be on a till. Points are redeemed as a
     non-cash tender toward the bill and earned on what the customer actually pays.
+
+    With ``table_id`` (the table's QR code) the order is a ``qr`` order, dine-in at that
+    table, and is sent to the kitchen as it is placed.
     """
     _require_online(settings)
     location = get_location(session, location_id)
     if fulfillment == "delivery" and not (delivery_address and delivery_address.strip()):
         raise InvalidRequest("a delivery order needs an address", code="delivery_address_required")
+    if (fulfillment == "dine_in") != (table_id is not None):
+        raise InvalidRequest(
+            "ordering to a table needs the table's code", code="table_required"
+        )
 
     existing = session.get(Order, order_id)
     if existing is not None:
-        if existing.channel != "web":
+        if existing.channel not in STOREFRONT_CHANNELS:
             raise Conflict("that order id is already used", code="order_exists")
         return _result(session, settings, existing, replayed=True)
+    table = table_at(session, location_id, table_id) if table_id is not None else None
 
     customer = upsert_customer(
         session,
@@ -110,8 +130,9 @@ def place_web_order(
     placed = OrderPlaced(
         order_id=order_id,
         order_number=next_order_number(session, device),
-        channel="web",
+        channel="qr" if table is not None else "web",
         fulfillment=fulfillment,
+        table_label=table.label if table is not None else None,
         customer_id=customer.id,
         delivery_address=(delivery_address.strip() if delivery_address else None),
         customer_note=(customer_note.strip() if customer_note else None),
@@ -159,7 +180,28 @@ def place_web_order(
                 order_id=order_id,
             )
 
+    if table is not None:
+        _send_table_order(session, device, order_id, printer, rasterizer)
+
     return _result(session, settings, get_order(session, order_id), replayed=False)
+
+
+def _send_table_order(
+    session: Session,
+    device: Device,
+    order_id: str,
+    printer: Printer | None,
+    rasterizer: Rasterizer | None,
+) -> None:
+    """Send a table's order to the kitchen. If the kitchen printer can't be reached the
+    order stays placed and unsent, so it shows on the till as waiting to be sent rather
+    than being lost or refused."""
+    try:
+        send_to_kitchen(
+            session, device, order_id, _command(device), printer=printer, rasterizer=rasterizer
+        )
+    except PrinterUnavailable:
+        pass
 
 
 def _redeemed_cents(session: Session, order_id: str) -> int:
@@ -205,9 +247,9 @@ def _result(
 
 
 def get_web_order(session: Session, order_id: str) -> Order:
-    """A web order by id (another channel's order is not found here)."""
+    """A storefront order by id (another channel's order is not found here)."""
     order = session.get(Order, order_id)
-    if order is None or order.channel != "web":
+    if order is None or order.channel not in STOREFRONT_CHANNELS:
         raise NotFound("order not found")
     return order
 
