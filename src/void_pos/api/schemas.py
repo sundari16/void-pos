@@ -678,7 +678,7 @@ class CustomerOut(BaseModel):
     phone: str | None
     email: str | None
     marketing_opt_in: bool
-    orders: int  # orders that weren't voided
+    orders: int  # orders at this location that weren't voided
     last_order_date: date | None
     loyalty_balance: int
 

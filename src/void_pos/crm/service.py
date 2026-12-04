@@ -100,33 +100,32 @@ def upsert_customer(
     return customer
 
 
-def customer_orders(session: Session, customer_id: str, *, limit: int = 100) -> list[Order]:
-    """The customer's orders, newest first."""
+def customer_orders(
+    session: Session, customer_id: str, *, location_id: str | None = None, limit: int = 100
+) -> list[Order]:
+    """The customer's orders, newest first; with ``location_id``, only those placed there."""
     get_customer(session, customer_id)
-    return list(
-        session.scalars(
-            select(Order)
-            .where(Order.customer_id == customer_id)
-            .order_by(Order.id.desc())
-            .limit(limit)
-        ).all()
-    )
+    stmt = select(Order).where(Order.customer_id == customer_id)
+    if location_id is not None:
+        stmt = stmt.where(Order.location_id == location_id)
+    return list(session.scalars(stmt.order_by(Order.id.desc()).limit(limit)).all())
 
 
 @dataclass(frozen=True)
 class CustomerSummary:
     customer: Customer
-    orders: int  # orders that weren't voided
+    orders: int  # orders at this location that weren't voided
     last_order_date: date | None
-    loyalty_balance: int
+    loyalty_balance: int  # across the org: points follow the customer
 
 
 def list_customers(
     session: Session, location_id: str, *, search: str | None = None, limit: int = 200
 ) -> list[CustomerSummary]:
-    """The customers of the location's org, the most recent to order first, each with how
-    often they have ordered and their points. ``search`` matches part of a name, phone
-    number or email."""
+    """This location's customers, the most recent to order first, each with how often they
+    have ordered here and their points. A customer record is shared across the org, so one
+    belongs to a location's list if they first left their details here or have an order
+    here. ``search`` matches part of a name, phone number or email."""
     location = session.get(Location, location_id)
     if location is None:
         raise NotFound("location not found")
@@ -136,14 +135,21 @@ def list_customers(
             func.count(Order.id).label("orders"),
             func.max(Order.business_date).label("last_order_date"),
         )
-        .where(Order.customer_id.is_not(None), Order.state != VOIDED)
+        .where(
+            Order.customer_id.is_not(None),
+            Order.state != VOIDED,
+            Order.location_id == location_id,
+        )
         .group_by(Order.customer_id)
         .subquery()
     )
     stmt = (
         select(Customer, orders.c.orders, orders.c.last_order_date)
         .outerjoin(orders, orders.c.customer_id == Customer.id)
-        .where(Customer.org_id == location.org_id)
+        .where(
+            Customer.org_id == location.org_id,
+            or_(Customer.location_id == location_id, orders.c.customer_id.is_not(None)),
+        )
     )
     term = (search or "").strip()
     if term:

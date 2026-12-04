@@ -53,8 +53,8 @@ export default function CustomersPage() {
     <div className="space-y-4">
       <PageHeader title="Customers" />
       <p className="text-sm text-muted">
-        Everyone who has left their details with an order, online or from a table&apos;s code,
-        the most recent first. A customer is recognised by their phone number, then their
+        Everyone who has left their details with an order here, online or from a table&apos;s
+        code, the most recent first. A customer is recognised by their phone number, then their
         email.
       </p>
       <div>
@@ -118,17 +118,26 @@ export default function CustomersPage() {
         </section>
       )}
 
-      {showing && <History api={api} customer={showing} onClose={() => setShowing(null)} />}
+      {showing && (
+        <History
+          api={api}
+          locationId={location.id}
+          customer={showing}
+          onClose={() => setShowing(null)}
+        />
+      )}
     </div>
   );
 }
 
 function History({
   api,
+  locationId,
   customer,
   onClose,
 }: {
   api: AdminApi;
+  locationId: string;
   customer: CustomerOut;
   onClose: () => void;
 }) {
@@ -138,13 +147,13 @@ function History({
   useEffect(() => {
     let current = true;
     api
-      .customerOrders(customer.id)
+      .customerOrders(customer.id, locationId)
       .then((list) => current && setOrders(list))
       .catch((err) => current && setError(errorDetail(err)));
     return () => {
       current = false;
     };
-  }, [api, customer.id]);
+  }, [api, customer.id, locationId]);
 
   return (
     <Dialog title={`${customer.name || "Customer"}: orders`} onClose={onClose}>
