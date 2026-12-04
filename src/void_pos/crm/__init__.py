@@ -8,16 +8,20 @@ loyalty ledger both point at.
 from __future__ import annotations
 
 from .service import (
+    CustomerSummary,
     customer_orders,
     get_customer,
+    list_customers,
     normalize_email,
     normalize_phone,
     upsert_customer,
 )
 
 __all__ = [
+    "CustomerSummary",
     "customer_orders",
     "get_customer",
+    "list_customers",
     "normalize_email",
     "normalize_phone",
     "upsert_customer",

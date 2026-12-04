@@ -14,6 +14,7 @@ from pydantic import (
 )
 
 from ..clock import as_aware
+from ..crm import CustomerSummary
 from ..dining import TableStatus
 from ..events.payloads import (
     CURRENCY_PATTERN,
@@ -667,6 +668,33 @@ class StaffOut(BaseModel):
     name: str
     role: str
     active: bool
+
+
+class CustomerOut(BaseModel):
+    """A customer in the back office, with how often they have ordered."""
+
+    id: str
+    name: str | None
+    phone: str | None
+    email: str | None
+    marketing_opt_in: bool
+    orders: int  # orders that weren't voided
+    last_order_date: date | None
+    loyalty_balance: int
+
+    @classmethod
+    def of(cls, summary: CustomerSummary) -> CustomerOut:
+        c = summary.customer
+        return cls(
+            id=c.id,
+            name=c.name,
+            phone=c.phone,
+            email=c.email,
+            marketing_opt_in=c.marketing_opt_in,
+            orders=summary.orders,
+            last_order_date=summary.last_order_date,
+            loyalty_balance=summary.loyalty_balance,
+        )
 
 
 TableLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
