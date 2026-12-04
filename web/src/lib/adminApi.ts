@@ -9,6 +9,7 @@ import type {
   DeviceCreated,
   DeviceIn,
   DeviceOut,
+  DiningTable,
   MenuChange,
   MenuItem,
   MenuItemIn,
@@ -30,6 +31,7 @@ import type {
   RequestSubmitIn,
   StaffIn,
   StaffOut,
+  TableIn,
   TillMenu,
   VenueDetailsIn,
 } from "./adminTypes";
@@ -180,6 +182,20 @@ export function createAdminApi(
     },
     revokeDevice(deviceId: string): Promise<DeviceOut> {
       return request(`/admin/devices/${enc(deviceId)}/revoke`, { method: "POST" });
+    },
+
+    // --- tables ------------------------------------------------------------------
+    tables(locationId: string): Promise<DiningTable[]> {
+      return request(`/admin/locations/${enc(locationId)}/tables`);
+    },
+    addTable(locationId: string, body: TableIn): Promise<DiningTable> {
+      return request(`/admin/locations/${enc(locationId)}/tables`, { method: "POST", body });
+    },
+    updateTable(tableId: string, body: Partial<TableIn>): Promise<DiningTable> {
+      return request(`/admin/tables/${enc(tableId)}`, { method: "PATCH", body });
+    },
+    removeTable(tableId: string): Promise<void> {
+      return request(`/admin/tables/${enc(tableId)}`, { method: "DELETE" });
     },
 
     // --- sales -------------------------------------------------------------------

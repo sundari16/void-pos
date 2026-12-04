@@ -56,7 +56,18 @@ const EMPTY_FORM: Form = {
   payNow: true,
 };
 
-export function Storefront({ locationId }: { locationId: string }) {
+/** Why the menu couldn't be opened, in words for a customer rather than for staff. */
+function loadFailure(err: unknown): string {
+  if (err instanceof ApiError && err.code === "table_not_found") {
+    return "This table's code is no longer in use. Please ask our staff, or order at the counter.";
+  }
+  if (err instanceof ApiError && err.code === "network_error") {
+    return "Ordering from your phone is offline right now. Please order at the counter.";
+  }
+  return `Couldn't open the menu: ${friendlyError(err)}`;
+}
+
+export function Storefront({ locationId, tableId }: { locationId: string; tableId?: string }) {
   const [store, setStore] = useState<StorefrontData | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [now, setNow] = useState("00:00:00");
@@ -77,14 +88,14 @@ export function Storefront({ locationId }: { locationId: string }) {
 
   const loadMenu = useCallback(async () => {
     try {
-      const fresh = await onlineApi.storefront(locationId);
+      const fresh = await onlineApi.storefront(locationId, tableId);
       setStore(fresh);
       setNow(localClock(fresh.menu.timezone));
       setLoadError(null);
     } catch (err) {
-      setLoadError(friendlyError(err));
+      setLoadError(loadFailure(err));
     }
-  }, [locationId]);
+  }, [locationId, tableId]);
 
   useEffect(() => {
     void loadMenu();
@@ -146,8 +157,10 @@ export function Storefront({ locationId }: { locationId: string }) {
     setStage("checkout");
   }
 
+  // Seated at a table (its QR code was scanned): the order is dine-in, to that table.
+  const table = store?.table ?? null;
   const contactOk = form.name.trim() !== "" && (form.phone.trim() !== "" || form.email.trim() !== "");
-  const addressOk = form.fulfillment !== "delivery" || form.address.trim() !== "";
+  const addressOk = table !== null || form.fulfillment !== "delivery" || form.address.trim() !== "";
   const canPlace = cart.length > 0 && contactOk && addressOk && !busy;
 
   async function placeOrder() {
@@ -163,8 +176,9 @@ export function Storefront({ locationId }: { locationId: string }) {
           email: form.email.trim() || null,
           marketing_opt_in: form.optIn,
         },
-        fulfillment: form.fulfillment,
-        delivery_address: form.fulfillment === "delivery" ? form.address.trim() : null,
+        fulfillment: table ? "dine_in" : form.fulfillment,
+        table_id: table?.id ?? null,
+        delivery_address: !table && form.fulfillment === "delivery" ? form.address.trim() : null,
         customer_note: form.note.trim() || null,
         lines: toLineIns(cart),
         redeem_points: form.redeem ? redeemablePoints : 0,
@@ -221,7 +235,7 @@ export function Storefront({ locationId }: { locationId: string }) {
     return (
       <div className="mx-auto max-w-md py-10 text-center">
         <p className="rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
-          Couldn&apos;t open the menu: {loadError}
+          {loadError}
         </p>
       </div>
     );
@@ -230,7 +244,12 @@ export function Storefront({ locationId }: { locationId: string }) {
 
   return (
     <div>
-      <Header venue={store.location_name} count={cartCount} total={cartTotal} />
+      <Header
+        venue={store.location_name}
+        table={table?.label ?? null}
+        count={cartCount}
+        total={cartTotal}
+      />
 
       {stage === "done" && placed ? (
         <Confirmation order={placed} loyalty={store.loyalty.enabled} onAgain={orderAgain} />
@@ -255,7 +274,7 @@ export function Storefront({ locationId }: { locationId: string }) {
           <section>
             {loadError && (
               <p className="mb-3 text-sm text-amber-700 dark:text-amber-400">
-                Menu may be out of date: {loadError}
+                The menu may be out of date. {loadError}
               </p>
             )}
             <MenuGrid items={store.menu.items} now={now} onPick={setDialogItem} />
@@ -294,7 +313,7 @@ export function Storefront({ locationId }: { locationId: string }) {
           onPaid={onCardPaid}
           onClose={() => {
             setStripePay(null);
-            setStage("done"); // the order is placed; they can pay at pickup instead
+            setStage("done"); // the order is placed; they can pay in person instead
           }}
         />
       )}
@@ -302,10 +321,23 @@ export function Storefront({ locationId }: { locationId: string }) {
   );
 }
 
-function Header({ venue, count, total }: { venue: string; count: number; total: number }) {
+function Header({
+  venue,
+  table,
+  count,
+  total,
+}: {
+  venue: string;
+  table: string | null;
+  count: number;
+  total: number;
+}) {
   return (
     <header className="mb-4 flex items-center justify-between gap-3 border-b border-border pb-3">
-      <h1 className="text-lg font-semibold">{venue}</h1>
+      <h1 className="text-lg font-semibold">
+        {venue}
+        {table && <span className="ml-2 font-normal text-muted">Table {table}</span>}
+      </h1>
       {count > 0 && (
         <span className="text-sm text-muted">
           {count} item{count === 1 ? "" : "s"} · {formatCents(total)}
@@ -388,6 +420,7 @@ function Checkout({
 }) {
   const set = <K extends keyof Form>(key: K, value: Form[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
+  const table = store.table;
 
   return (
     <div className="mx-auto grid max-w-xl gap-5">
@@ -423,23 +456,29 @@ function Checkout({
       </div>
       <p className="-mt-2 text-xs text-muted">We need a phone or an email so we can reach you.</p>
 
-      <Field label="Collection">
-        <div className="flex gap-2">
-          {(["pickup", "delivery"] as const).map((f) => (
-            <button
-              key={f}
-              onClick={() => set("fulfillment", f)}
-              aria-pressed={form.fulfillment === f}
-              className={`flex-1 rounded-lg border px-3 py-2 text-sm font-medium capitalize ${
-                form.fulfillment === f ? "border-accent bg-accent text-white" : "border-border"
-              }`}
-            >
-              {f}
-            </button>
-          ))}
-        </div>
-      </Field>
-      {form.fulfillment === "delivery" && (
+      {table ? (
+        <p className="rounded-lg border border-border bg-surface p-3 text-sm">
+          We&apos;ll bring your order to <span className="font-semibold">Table {table.label}</span>.
+        </p>
+      ) : (
+        <Field label="Collection">
+          <div className="flex gap-2">
+            {(["pickup", "delivery"] as const).map((f) => (
+              <button
+                key={f}
+                onClick={() => set("fulfillment", f)}
+                aria-pressed={form.fulfillment === f}
+                className={`flex-1 rounded-lg border px-3 py-2 text-sm font-medium capitalize ${
+                  form.fulfillment === f ? "border-accent bg-accent text-white" : "border-border"
+                }`}
+              >
+                {f}
+              </button>
+            ))}
+          </div>
+        </Field>
+      )}
+      {!table && form.fulfillment === "delivery" && (
         <Field label="Delivery address">
           <input
             value={form.address}
@@ -455,7 +494,7 @@ function Checkout({
           value={form.note}
           onChange={(e) => set("note", e.target.value)}
           maxLength={400}
-          placeholder="e.g. nut allergy, leave at door"
+          placeholder={table ? "e.g. nut allergy" : "e.g. nut allergy, leave at door"}
           className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
         />
       </Field>
@@ -487,7 +526,7 @@ function Checkout({
           <div className="flex gap-2">
             {[
               { v: true, label: "Pay now by card" },
-              { v: false, label: "Pay at pickup" },
+              { v: false, label: table ? "Pay at the counter" : "Pay at pickup" },
             ].map((opt) => (
               <button
                 key={String(opt.v)}
@@ -503,7 +542,9 @@ function Checkout({
           </div>
         </Field>
       ) : (
-        <p className="text-sm text-muted">Pay when you collect your order.</p>
+        <p className="text-sm text-muted">
+          {table ? "Pay at the counter when you're done." : "Pay when you collect your order."}
+        </p>
       )}
 
       {error && (
@@ -558,14 +599,25 @@ function Confirmation({
 }) {
   const o = order.order;
   const paid = o.balance_cents === 0 && o.payments.length > 0;
+  const atTable = o.fulfillment === "dine_in";
+  const where = atTable
+    ? `Table ${o.table_label ?? ""}`.trim()
+    : o.fulfillment === "delivery"
+      ? "For delivery"
+      : "For pickup";
+  const owing = `${formatCents(o.balance_cents)} to pay at ${atTable ? "the counter" : "pickup"}`;
   return (
     <div className="mx-auto max-w-md space-y-4 py-6 text-center">
       <div className="text-5xl">✓</div>
-      <h2 className="text-xl font-semibold">Order #{o.order_number} placed</h2>
+      <h2 className="text-xl font-semibold">
+        {atTable ? "Your order is in" : `Order #${o.order_number} placed`}
+      </h2>
       <p className="text-sm text-muted">
-        {o.fulfillment === "delivery" ? "For delivery" : "For pickup"} ·{" "}
-        {paid ? "Paid online" : `${formatCents(o.balance_cents)} to pay at pickup`}
+        {where} · {paid ? "Paid online" : owing}
       </p>
+      {atTable && (
+        <p className="text-sm text-muted">We&apos;ll bring it to your table. Order more any time.</p>
+      )}
       {o.delivery_address && <p className="text-sm text-muted">{o.delivery_address}</p>}
       <div className="rounded-xl border border-border bg-surface p-4 text-left text-sm">
         {o.lines
@@ -592,7 +644,7 @@ function Confirmation({
         onClick={onAgain}
         className="rounded-xl border border-border px-5 py-2 text-sm font-medium hover:bg-background"
       >
-        Order again
+        {atTable ? "Order more" : "Order again"}
       </button>
     </div>
   );

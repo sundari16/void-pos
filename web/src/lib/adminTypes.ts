@@ -6,6 +6,7 @@ import type { DeviceOut, LocationOut, Modifier, ModifierGroup } from "./types";
 export type {
   Closeout,
   DeviceOut,
+  DiningTable,
   MenuItem,
   Modifier,
   ModifierGroup,
@@ -120,6 +121,13 @@ export interface PairingCodeOut {
 
 export interface DeviceCreated extends PairingCodeOut {
   device: DeviceOut;
+}
+
+/** POST /admin/locations/{id}/tables; PATCH /admin/tables/{id} takes any of these. */
+export interface TableIn {
+  label: string;
+  area: string | null;
+  seats: number | null;
 }
 
 export type OrderState = "open" | "sent" | "paid" | "voided";

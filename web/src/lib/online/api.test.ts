@@ -32,6 +32,12 @@ describe("storefront api client", () => {
     expect(calls[0].url).toBe("/api/online/locations/LOC");
   });
 
+  it("carries a table's code to the storefront", async () => {
+    const { impl, calls } = fakeFetch(() => json(200, { location_id: "LOC" }));
+    await createOnlineApi(impl).storefront("LOC", "TABLE 1");
+    expect(calls[0].url).toBe("/api/online/locations/LOC?table=TABLE%201");
+  });
+
   it("turns a server error into an ApiError with its code", async () => {
     const { impl } = fakeFetch(() => json(409, { detail: "sold out", code: "item_unavailable" }));
     const err = await createOnlineApi(impl)

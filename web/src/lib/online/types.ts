@@ -18,6 +18,8 @@ export interface Storefront {
   online_pay_enabled: boolean;
   loyalty: LoyaltyInfo;
   menu: TillMenu;
+  /** Set when the customer scanned a table's QR code: they order to this table. */
+  table: { id: string; label: string; area: string | null } | null;
 }
 
 export interface OnlineCustomer {
@@ -30,7 +32,9 @@ export interface OnlineCustomer {
 export interface PlaceWebOrderRequest {
   order_id: string;
   customer: OnlineCustomer;
-  fulfillment: "pickup" | "delivery";
+  fulfillment: "pickup" | "delivery" | "dine_in";
+  /** From the table's QR code; goes with fulfillment "dine_in". */
+  table_id?: string | null;
   delivery_address?: string | null;
   customer_note?: string | null;
   lines: LineIn[];

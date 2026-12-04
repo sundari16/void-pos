@@ -27,6 +27,7 @@ import type {
   StripeIntentOut,
   SyncAck,
   SyncEvent,
+  TableStatus,
   TillMenu,
   VoidRequest,
   VoidResponse,
@@ -111,6 +112,10 @@ export function createApi(fetchImpl: Fetch = (input, init) => fetch(input, init)
     /** The location's unsettled orders (open or sent), newest first. */
     openOrders(token: string, locationId: string): Promise<OrderSummary[]> {
       return request(`/locations/${locationId}/orders`, { token });
+    },
+    /** The floor: every table, area by area, with the unsettled orders sitting at it. */
+    tables(token: string, locationId: string): Promise<TableStatus[]> {
+      return request(`/locations/${locationId}/tables`, { token });
     },
     getOrder(token: string, orderId: string): Promise<OrderResponse> {
       return request(`/orders/${orderId}`, { token });
