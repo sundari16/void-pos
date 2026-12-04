@@ -6,6 +6,7 @@ import { apiBase } from "./config";
 import type {
   AdminLocation,
   Closeout,
+  CustomerOut,
   DeviceCreated,
   DeviceIn,
   DeviceOut,
@@ -196,6 +197,16 @@ export function createAdminApi(
     },
     removeTable(tableId: string): Promise<void> {
       return request(`/admin/tables/${enc(tableId)}`, { method: "DELETE" });
+    },
+
+    // --- customers ---------------------------------------------------------------
+    customers(locationId: string, search = ""): Promise<CustomerOut[]> {
+      return request(`/admin/locations/${enc(locationId)}/customers`, {
+        query: { search: search.trim() || undefined },
+      });
+    },
+    customerOrders(customerId: string): Promise<OrderSummary[]> {
+      return request(`/admin/customers/${enc(customerId)}/orders`);
     },
 
     // --- sales -------------------------------------------------------------------

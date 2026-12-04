@@ -83,3 +83,54 @@ def test_history_is_newest_first() -> None:
         s.commit()
         history = customer_orders(s, customer.id)
         assert [o.id for o in history] == list(reversed(ids))
+
+
+# --- the back office's customer list -------------------------------------------------
+
+
+def _web_order(client, venue, *, name: str, phone: str):  # type: ignore[no-untyped-def]
+    return client.post(
+        f"/online/locations/{venue.location_id}/orders",
+        json={
+            "order_id": new_ulid(),
+            "customer": {"name": name, "phone": phone},
+            "fulfillment": "pickup",
+            "lines": [{
+                "id": new_ulid(), "menu_item_id": venue.item_id, "quantity": 1,
+                "name_snapshot": "Masala Dosa", "unit_price_cents": 1850,
+                "category_snapshot": "Mains",
+            }],
+        },
+    )
+
+
+def test_the_back_office_lists_customers_with_their_orders() -> None:
+    from support import ADMIN_TOKEN, TILL_TOKEN, api, auth
+
+    engine = make_engine()
+    with Session(engine) as s:
+        venue = seed_venue(s)
+        with api(engine) as client:
+            for _ in range(2):
+                assert _web_order(client, venue, name="Ada", phone="+61 400 000 001").status_code == 200
+            assert _web_order(client, venue, name="Bo Chen", phone="0400 000 002").status_code == 200
+            admin = auth(ADMIN_TOKEN)
+            url = f"/admin/locations/{venue.location_id}/customers"
+
+            listed = client.get(url, headers=admin).json()
+            assert {(c["name"], c["orders"]) for c in listed} == {("Ada", 2), ("Bo Chen", 1)}
+            assert all(c["last_order_date"] and c["loyalty_balance"] == 0 for c in listed)
+
+            by_name = client.get(url, params={"search": "chen"}, headers=admin).json()
+            assert [c["name"] for c in by_name] == ["Bo Chen"]
+            by_phone = client.get(url, params={"search": "0400 000 001"}, headers=admin).json()
+            assert [c["name"] for c in by_phone] == ["Ada"]
+            assert client.get(url, params={"search": "nobody"}, headers=admin).json() == []
+
+            ada = by_phone[0]
+            history = client.get(f"/admin/customers/{ada['id']}/orders", headers=admin).json()
+            assert len(history) == 2 and all(o["total_cents"] == 1850 for o in history)
+
+            # Customers are the owner's to see, not a till's and not the public's.
+            assert client.get(url, headers=auth(TILL_TOKEN)).status_code in (401, 403)
+            assert client.get(url).status_code == 401

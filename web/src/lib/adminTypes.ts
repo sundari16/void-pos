@@ -123,6 +123,20 @@ export interface DeviceCreated extends PairingCodeOut {
   device: DeviceOut;
 }
 
+/** A customer in the back office (GET /admin/locations/{id}/customers). */
+export interface CustomerOut {
+  id: string;
+  name: string | null;
+  phone: string | null;
+  email: string | null;
+  marketing_opt_in: boolean;
+  /** Orders that weren't voided. */
+  orders: number;
+  /** The trading date of their latest order, "YYYY-MM-DD". */
+  last_order_date: string | null;
+  loyalty_balance: number;
+}
+
 /** POST /admin/locations/{id}/tables; PATCH /admin/tables/{id} takes any of these. */
 export interface TableIn {
   label: string;

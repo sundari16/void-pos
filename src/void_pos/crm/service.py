@@ -8,11 +8,15 @@ goes through the event log: a customer is reference data (like the menu), refere
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from dataclasses import dataclass
+from datetime import date
+
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..errors import InvalidRequest, NotFound
-from ..models import Customer, Order
+from ..events.types import VOIDED
+from ..models import Customer, Location, LoyaltyLedger, Order
 
 
 def normalize_phone(phone: str | None) -> str | None:
@@ -107,3 +111,73 @@ def customer_orders(session: Session, customer_id: str, *, limit: int = 100) -> 
             .limit(limit)
         ).all()
     )
+
+
+@dataclass(frozen=True)
+class CustomerSummary:
+    customer: Customer
+    orders: int  # orders that weren't voided
+    last_order_date: date | None
+    loyalty_balance: int
+
+
+def list_customers(
+    session: Session, location_id: str, *, search: str | None = None, limit: int = 200
+) -> list[CustomerSummary]:
+    """The customers of the location's org, the most recent to order first, each with how
+    often they have ordered and their points. ``search`` matches part of a name, phone
+    number or email."""
+    location = session.get(Location, location_id)
+    if location is None:
+        raise NotFound("location not found")
+    orders = (
+        select(
+            Order.customer_id.label("customer_id"),
+            func.count(Order.id).label("orders"),
+            func.max(Order.business_date).label("last_order_date"),
+        )
+        .where(Order.customer_id.is_not(None), Order.state != VOIDED)
+        .group_by(Order.customer_id)
+        .subquery()
+    )
+    stmt = (
+        select(Customer, orders.c.orders, orders.c.last_order_date)
+        .outerjoin(orders, orders.c.customer_id == Customer.id)
+        .where(Customer.org_id == location.org_id)
+    )
+    term = (search or "").strip()
+    if term:
+        like = f"%{term}%"
+        matches = [Customer.name.ilike(like), Customer.email.ilike(like)]
+        if all(ch.isdigit() or ch in "+-() " for ch in term):
+            # A number typed the local way ("0400 000 001") finds one stored with its
+            # country code ("+61400000001"): match on the digits after any leading 0.
+            digits = "".join(ch for ch in term if ch.isdigit()).lstrip("0")
+            if digits:
+                matches.append(Customer.phone.like(f"%{digits}%"))
+        stmt = stmt.where(or_(*matches))
+    rows = session.execute(
+        stmt.order_by(
+            orders.c.last_order_date.is_(None), orders.c.last_order_date.desc(), Customer.id.desc()
+        ).limit(limit)
+    ).all()
+    ids = [customer.id for customer, _, _ in rows]
+    balances: dict[str, int] = {}
+    if ids:
+        balances = {
+            customer_id: int(points)
+            for customer_id, points in session.execute(
+                select(LoyaltyLedger.customer_id, func.sum(LoyaltyLedger.points_delta))
+                .where(LoyaltyLedger.customer_id.in_(ids))
+                .group_by(LoyaltyLedger.customer_id)
+            )
+        }
+    return [
+        CustomerSummary(
+            customer=customer,
+            orders=int(count or 0),
+            last_order_date=last,
+            loyalty_balance=balances.get(customer.id, 0),
+        )
+        for customer, count, last in rows
+    ]

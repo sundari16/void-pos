@@ -1,14 +1,16 @@
-"""Venue setup, admin only: locations, tills and their pairing codes, staff, tables."""
+"""Venue setup, admin only: locations, tills and their pairing codes, staff, tables,
+customers."""
 
 from __future__ import annotations
 
 from datetime import timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from ..config import Settings, get_settings
+from ..crm import customer_orders, list_customers
 from ..devices import (
     create_location,
     get_device,
@@ -20,6 +22,7 @@ from ..devices import (
 )
 from ..dining import create_table, delete_table, list_tables, update_table
 from ..marketing import make_sender, send_campaign
+from ..orders import order_views
 from ..receipts import update_venue
 from ..staff import create_staff, deactivate_staff, list_staff, set_pin
 from .auth import AdminDep
@@ -27,11 +30,13 @@ from .deps import get_session
 from .schemas import (
     CampaignIn,
     CampaignResultOut,
+    CustomerOut,
     DeviceCreated,
     DeviceIn,
     DeviceOut,
     LocationIn,
     LocationOut,
+    OrderSummary,
     PairingCodeOut,
     PinIn,
     SendResultOut,
@@ -185,6 +190,30 @@ def remove_table(table_id: str, session: SessionDep, _: AdminDep) -> Response:
     delete_table(session, table_id)
     session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/locations/{location_id}/customers", response_model=list[CustomerOut])
+def read_customers(
+    location_id: str,
+    session: SessionDep,
+    _: AdminDep,
+    search: Annotated[str | None, Query(max_length=200)] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 200,
+) -> list[CustomerOut]:
+    """The venue's customers, the most recent to order first; ``search`` matches part of
+    a name, phone number or email."""
+    return [
+        CustomerOut.of(c) for c in list_customers(session, location_id, search=search, limit=limit)
+    ]
+
+
+@router.get("/customers/{customer_id}/orders", response_model=list[OrderSummary])
+def read_customer_orders(
+    customer_id: str, session: SessionDep, _: AdminDep
+) -> list[OrderSummary]:
+    """One customer's orders, newest first."""
+    orders = customer_orders(session, customer_id)
+    return [OrderSummary.of(view) for view in order_views(session, orders)]
 
 
 @router.post("/locations/{location_id}/campaigns", response_model=CampaignResultOut)

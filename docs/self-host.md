@@ -147,6 +147,12 @@ menu, order for pickup or delivery, and pay by card or at pickup. A web order go
 in the kitchen like any other. It is on by default (`VOIDPOS_ONLINE_ORDERING_ENABLED=false`
 turns it off). Online card payments reuse the Stripe keys above.
 
+**Customers**: everyone who orders online or from a table's code leaves a name and a
+phone number or email. **Back office → Customers** lists them, the most recent first, with
+how many orders each has placed, their points and whether they accept offers; search by
+name, phone or email, and open a customer to see their orders. A returning customer is
+recognised by their phone number, then their email.
+
 **Loyalty** is off until you turn it on. When enabled, a customer earns whole points per
 whole dollar spent and can redeem them at checkout; the balance is always the sum of the
 ledger, never a stored number, so it exports cleanly. Set in `.env`:
