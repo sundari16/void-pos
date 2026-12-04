@@ -691,8 +691,9 @@ class LocationOut(BaseModel):
 
 class VenueDetailsIn(BaseModel):
     """What customer receipts show. A blank value clears it; an ABN makes receipts tax
-    invoices."""
+    invoices. `name` is what the tills and the back office call the venue."""
 
+    name: Name | None = None
     business_name: str | None = Field(default=None, max_length=200)
     abn: str | None = Field(default=None, max_length=20)
     address: str | None = Field(default=None, max_length=300)

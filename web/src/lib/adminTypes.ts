@@ -28,6 +28,8 @@ export interface AdminLocation extends LocationOut {
 
 /** PATCH /admin/locations/{id}: a blank value clears a field. */
 export interface VenueDetailsIn {
+  /** What the tills and the back office call the venue; it can't be blank. */
+  name: string;
   business_name: string;
   abn: string;
   address: string;

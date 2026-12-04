@@ -104,6 +104,12 @@ def test_a_plain_receipt_then_a_tax_invoice(ctx: Ctx) -> None:
     assert (bad.status_code, bad.json()["code"]) == (422, "invalid_abn")
     cleared = c.patch(f"/admin/locations/{venue.location_id}", json={"abn": ""}, headers=ADMIN)
     assert cleared.json()["abn"] is None
+    renamed = c.patch(
+        f"/admin/locations/{venue.location_id}", json={"name": " Bellbowrie "}, headers=ADMIN
+    ).json()
+    assert (renamed["name"], renamed["business_name"]) == ("Bellbowrie", "Madras Curry House")
+    nameless = c.patch(f"/admin/locations/{venue.location_id}", json={"name": ""}, headers=ADMIN)
+    assert nameless.status_code == 422
     till = c.patch(f"/admin/locations/{venue.location_id}", json={"abn": ""}, headers=auth(venue.token))
     assert till.status_code == 403
 

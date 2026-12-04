@@ -39,12 +39,17 @@ def format_abn(abn: str) -> str:
 
 
 def update_venue(session: Session, location_id: str, fields: dict[str, Any]) -> Location:
-    """Set the receipt details given; a blank value clears one."""
+    """Set the receipt details given; a blank value clears one. `name` renames the venue,
+    which always has a name."""
     location = get_location(session, location_id)
     for key, value in fields.items():
+        value = value.strip() if isinstance(value, str) else value
+        if key == "name":
+            if value:
+                location.name = value
+            continue
         if key not in VENUE_FIELDS:
             continue
-        value = value.strip() if isinstance(value, str) else value
         if key == "abn" and value:
             value = normalize_abn(value)
         setattr(location, key, value or None)
