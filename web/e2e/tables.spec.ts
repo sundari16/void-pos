@@ -1,5 +1,6 @@
 // Dine-in tables in a real browser: an owner lays out the tables, a customer orders from a
-// table's QR code on their phone, and the till sees the table in use and picks it up.
+// table's QR code on their phone, the till sees the table in use and picks it up, and the
+// customer shows in the back office.
 
 import { expect, test } from "@playwright/test";
 import { setUpVenue, type Venue } from "./venue";
@@ -46,6 +47,14 @@ test("tables are laid out, a customer orders from a table's code, the till sees 
   const row = (label: string) => page.getByRole("listitem").filter({ hasText: `Table ${label}` });
   await expect(row("3")).toBeVisible();
   await expect(page.getByRole("heading", { name: /Patio/ })).toBeVisible();
+
+  // On paper: one card per table and nothing else from the page.
+  await page.emulateMedia({ media: "print" });
+  const sheet = page.locator(".qr-print");
+  await expect(sheet.getByText("Scan to order from your phone")).toHaveCount(3);
+  await expect(sheet.getByText("Table 2", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add", exact: true })).toBeHidden();
+  await page.emulateMedia({ media: "screen" });
 
   // Table 2's code is the storefront's address, seated at that table.
   await row("2").getByRole("button", { name: "QR code" }).click();
@@ -107,4 +116,13 @@ test("tables are laid out, a customer orders from a table's code, the till sees 
     .click();
   await expect(till.getByLabel("Table", { exact: true })).toHaveValue("1");
   await till.close();
+
+  // The customer is now in the back office, with the order they placed.
+  await code.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("link", { name: "Customers" }).click();
+  await expect(page.getByRole("heading", { name: "Customers" })).toBeVisible({ timeout: 60_000 });
+  const ada = page.getByRole("row").filter({ hasText: "Ada" });
+  await expect(ada).toContainText("+61400000001");
+  await ada.getByRole("button", { name: "Ada" }).click();
+  await expect(page.getByRole("dialog", { name: /Ada: orders/ }).getByText(/table 2/)).toBeVisible();
 });
