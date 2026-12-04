@@ -180,7 +180,7 @@ export function TicketScreen({
               state.voided.printed
                 ? "A void ticket went to the kitchen."
                 : order?.lines.some((l) => l.sent) && !state.voided.replayed
-                  ? "No void ticket printed: tell the kitchen."
+                  ? "It is off the kitchen screen. No void ticket printed: tell the kitchen."
                   : ""
             }`}
           </Banner>
@@ -219,7 +219,9 @@ export function TicketScreen({
                 ? kitchen.lines_sent
                   ? "Ticket printed in the kitchen."
                   : "Kitchen ticket reprinted."
-                : "Marked sent. No kitchen printer is set up on the server."}
+                : kitchen.lines_sent
+                  ? "Sent: it is on the kitchen screen. No kitchen printer is set up."
+                  : "Nothing reprinted: no kitchen printer is set up."}
           </Muted>
         ) : null}
 
