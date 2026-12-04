@@ -14,6 +14,7 @@ from pydantic import (
 )
 
 from ..clock import as_aware
+from ..dining import TableStatus
 from ..events.payloads import (
     CURRENCY_PATTERN,
     MAX_LINE_CENTS,
@@ -666,6 +667,53 @@ class StaffOut(BaseModel):
     name: str
     role: str
     active: bool
+
+
+TableLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+AreaName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)]
+Seats = Annotated[int, Field(ge=1, le=99)]
+
+
+class TableIn(BaseModel):
+    label: TableLabel  # "12", "Patio 3": what orders at the table carry
+    area: AreaName | None = None
+    seats: Seats | None = None
+
+
+class TablePatch(BaseModel):
+    """Only the fields to change; a blank area or null seats clears it."""
+
+    label: TableLabel | None = None
+    area: AreaName | None = None
+    seats: Seats | None = None
+
+
+class TableOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str  # what the table's QR code carries
+    location_id: str
+    label: str
+    area: str | None
+    seats: int | None
+
+
+class TableStatusOut(TableOut):
+    """A table on the till's floor view, with the unsettled orders sitting at it."""
+
+    orders: list[OrderSummary]
+
+    @classmethod
+    def of(cls, status: TableStatus, views: dict[str, OrderView]) -> TableStatusOut:
+        t = status.table
+        return cls(
+            id=t.id,
+            location_id=t.location_id,
+            label=t.label,
+            area=t.area,
+            seats=t.seats,
+            orders=[OrderSummary.of(views[o.id]) for o in status.orders],
+        )
 
 
 class LocationIn(BaseModel):

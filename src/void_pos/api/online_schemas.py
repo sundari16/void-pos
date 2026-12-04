@@ -34,6 +34,14 @@ class LoyaltyInfo(BaseModel):
         )
 
 
+class StorefrontTable(BaseModel):
+    """The table a customer is ordering from."""
+
+    id: str
+    label: str
+    area: str | None
+
+
 class StorefrontOut(BaseModel):
     """Everything the storefront needs to render a location: its menu plus what it can do
     (pay online, loyalty)."""
@@ -45,6 +53,7 @@ class StorefrontOut(BaseModel):
     online_pay_enabled: bool  # Stripe is set up on the server
     loyalty: LoyaltyInfo
     menu: TillMenuOut
+    table: StorefrontTable | None = None  # set when the customer scanned a table's code
 
 
 class OnlineCustomerIn(BaseModel):
@@ -65,7 +74,8 @@ class PlaceWebOrderRequest(BaseModel):
 
     order_id: Ulid  # the browser mints it; a resend replays rather than placing twice
     customer: OnlineCustomerIn
-    fulfillment: Literal["pickup", "delivery"] = "pickup"
+    fulfillment: Literal["pickup", "delivery", "dine_in"] = "pickup"
+    table_id: Ulid | None = None  # from the table's QR code; makes the order dine-in
     delivery_address: str | None = Field(default=None, max_length=400)
     customer_note: str | None = Field(default=None, max_length=400)
     lines: list[OrderLineIn] = Field(min_length=1, max_length=500)

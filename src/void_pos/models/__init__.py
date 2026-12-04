@@ -12,7 +12,7 @@ from .delivery import Delivery
 from .event import Event, SyncCounter
 from .loyalty import LoyaltyLedger
 from .order import Order, OrderAdjustment, OrderLine
-from .org import Device, Location, Org, Staff
+from .org import Device, DiningTable, Location, Org, Staff
 from .payment import Payment, Refund
 from .rostering import ClockEntry, RosteredShift, Timesheet
 
@@ -25,6 +25,7 @@ __all__ = [
     "Customer",
     "Delivery",
     "Device",
+    "DiningTable",
     "Event",
     "FeatureRequest",
     "FeatureRequestVote",

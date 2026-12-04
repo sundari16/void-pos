@@ -75,3 +75,17 @@ class Staff(Base, TimestampMixin):
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="staff")  # staff|manager
     pin_hash: Mapped[str] = mapped_column(String(200), nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class DiningTable(Base, TimestampMixin):
+    """A table customers sit at, in an area of the venue ("Patio"). An order carries the
+    table's label as its ``table_label``; the table's QR code carries its id, so a printed
+    code keeps working when the table is renamed and stops when the table is removed."""
+
+    __tablename__ = "dining_table"
+
+    id: Mapped[str] = mapped_column(String(26), primary_key=True, default=new_ulid)
+    location_id: Mapped[str] = mapped_column(ForeignKey("location.id"), nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(40), nullable=False)
+    area: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    seats: Mapped[int | None] = mapped_column(Integer, nullable=True)
