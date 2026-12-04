@@ -134,3 +134,38 @@ def test_the_back_office_lists_customers_with_their_orders() -> None:
             # Customers are the owner's to see, not a till's and not the public's.
             assert client.get(url, headers=auth(TILL_TOKEN)).status_code in (401, 403)
             assert client.get(url).status_code == 401
+
+
+def test_a_venues_customer_list_is_its_own_within_the_org() -> None:
+    from support import ADMIN_TOKEN, api, auth
+    from void_pos.models import Location, MenuItem
+
+    engine = make_engine()
+    with Session(engine) as s:
+        venue = seed_venue(s)
+        other = Location(org_id=venue.org_id, name="Test kitchen")  # same org, another venue
+        s.add(other)
+        s.flush()
+        other_item = MenuItem(location_id=other.id, name="Masala Dosa", base_price_cents=1850)
+        s.add(other_item)
+        s.commit()
+        elsewhere = type(venue)(venue.org_id, other.id, venue.device_id, other_item.id, venue.token)
+        with api(engine) as client:
+            assert _web_order(client, venue, name="Ada", phone="0400 000 001").status_code == 200
+            assert _web_order(client, elsewhere, name="Ada", phone="0400 000 001").status_code == 200
+            assert _web_order(client, elsewhere, name="Tess", phone="0400 000 009").status_code == 200
+            admin = auth(ADMIN_TOKEN)
+
+            here = client.get(f"/admin/locations/{venue.location_id}/customers", headers=admin).json()
+            assert [(c["name"], c["orders"]) for c in here] == [("Ada", 1)]  # not Tess, not 2
+            there = client.get(f"/admin/locations/{other.id}/customers", headers=admin).json()
+            assert {(c["name"], c["orders"]) for c in there} == {("Ada", 1), ("Tess", 1)}
+
+            ada = here[0]["id"]
+            everywhere = client.get(f"/admin/customers/{ada}/orders", headers=admin).json()
+            only_here = client.get(
+                f"/admin/customers/{ada}/orders",
+                params={"location_id": venue.location_id},
+                headers=admin,
+            ).json()
+            assert (len(everywhere), len(only_here)) == (2, 1)

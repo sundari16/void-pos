@@ -200,7 +200,7 @@ def read_customers(
     search: Annotated[str | None, Query(max_length=200)] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
 ) -> list[CustomerOut]:
-    """The venue's customers, the most recent to order first; ``search`` matches part of
+    """This venue's customers, the most recent to order first; ``search`` matches part of
     a name, phone number or email."""
     return [
         CustomerOut.of(c) for c in list_customers(session, location_id, search=search, limit=limit)
@@ -209,10 +209,10 @@ def read_customers(
 
 @router.get("/customers/{customer_id}/orders", response_model=list[OrderSummary])
 def read_customer_orders(
-    customer_id: str, session: SessionDep, _: AdminDep
+    customer_id: str, session: SessionDep, _: AdminDep, location_id: str | None = None
 ) -> list[OrderSummary]:
-    """One customer's orders, newest first."""
-    orders = customer_orders(session, customer_id)
+    """One customer's orders, newest first; with ``location_id``, only those placed there."""
+    orders = customer_orders(session, customer_id, location_id=location_id)
     return [OrderSummary.of(view) for view in order_views(session, orders)]
 
 

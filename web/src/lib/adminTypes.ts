@@ -130,7 +130,7 @@ export interface CustomerOut {
   phone: string | null;
   email: string | null;
   marketing_opt_in: boolean;
-  /** Orders that weren't voided. */
+  /** Orders at this venue that weren't voided. */
   orders: number;
   /** The trading date of their latest order, "YYYY-MM-DD". */
   last_order_date: string | null;

@@ -205,8 +205,11 @@ export function createAdminApi(
         query: { search: search.trim() || undefined },
       });
     },
-    customerOrders(customerId: string): Promise<OrderSummary[]> {
-      return request(`/admin/customers/${enc(customerId)}/orders`);
+    /** A customer's orders at one venue (their record is shared across the organisation). */
+    customerOrders(customerId: string, locationId: string): Promise<OrderSummary[]> {
+      return request(`/admin/customers/${enc(customerId)}/orders`, {
+        query: { location_id: locationId },
+      });
     },
 
     // --- sales -------------------------------------------------------------------
