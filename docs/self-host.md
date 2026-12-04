@@ -239,9 +239,26 @@ Two directions, run either or both:
 
 Anyone a sync can't match by name is reported and skipped, never guessed. Run `--dry-run`
 first either way.
+
+## Kitchen screen
+
+A venue with no kitchen printer runs its kitchen from a screen: any tablet, phone or old
+laptop on the venue's network. Register it like a till (`add-device`, or **Back office →
+Tills**), open `http://<venue machine>:3000/kitchen` on it and pair it.
+
+Every order a till sends to the kitchen appears as a ticket, the longest-waiting first, with
+the table, the items and their modifiers, and how many minutes it has waited (amber from 10
+minutes, red from 20). **Done** takes a ticket off every kitchen screen. Items added to an
+order later come back as an **Added** ticket with just those items; a voided order, or an
+item taken off, disappears. Tap **Turn sound on** once after opening the page to hear a
+tone for each new ticket.
+
+The screen works alongside a kitchen printer or instead of one.
+
 ## Kitchen printer
 
-Network ESC/POS printers listen on port 9100. Set its address in `.env` and restart:
+Optional when the kitchen has a [screen](#kitchen-screen). Network ESC/POS printers listen
+on port 9100. Set its address in `.env` and restart:
 
 ```
 VOIDPOS_KITCHEN_PRINTER_HOST=192.168.1.50
@@ -281,8 +298,9 @@ For the full feature-by-feature pass, automated and on site, see
 3. **Venue:** `create-location`, then `import-menu` with the real menu and
    `import-modifiers` with its modifier groups (dry runs first), and a look over the result
    in the till: required choices (spice level) block **Add** until picked.
-4. **Printer:** `print-test` prints, including the Tamil line. If there's a receipt
-   printer, a test receipt prints from the till's **Receipt** button.
+4. **Kitchen:** with a printer, `print-test` prints, including the Tamil line; with a
+   kitchen screen, it is paired at `/kitchen` and an order sent from a till shows on it. If
+   there's a receipt printer, a test receipt prints from the till's **Receipt** button.
 5. **Staff and venue:** `add-staff` for each manager (their PINs approve voids and
    sold-out), and `venue-details` with the ABN so receipts are tax invoices.
 6. **Tills:** `add-device` once per tablet, each with its own order-number range; pair each
@@ -302,7 +320,9 @@ For the full feature-by-feature pass, automated and on site, see
 ## Backups
 
 The `backup` service writes a full dump to `./backups` when it starts and every night at
-`BACKUP_AT` (default 03:00, venue time), keeping `BACKUP_KEEP_DAYS` days (default 14).
+`BACKUP_AT` (default 03:00, venue time), keeping `BACKUP_KEEP_DAYS` days (default 14). A
+machine that was asleep or switched off at that time takes the backup within a few minutes
+of coming back.
 
 **Copy `./backups` off the machine regularly** (a USB drive, or a synced folder). A backup
 on the same disk doesn't survive the disk.

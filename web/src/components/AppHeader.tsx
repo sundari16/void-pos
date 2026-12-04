@@ -34,6 +34,12 @@ export function AppHeader() {
                   Order
                 </Link>
                 <Link
+                  href="/kitchen"
+                  className="rounded-md px-3 py-1.5 font-medium text-muted hover:bg-background hover:text-foreground"
+                >
+                  Kitchen
+                </Link>
+                <Link
                   href="/closeout"
                   className="rounded-md px-3 py-1.5 font-medium text-muted hover:bg-background hover:text-foreground"
                 >

@@ -213,6 +213,7 @@ _CHANGES = (
 )
 _ORDER_EVENTS = (
     EventType.ORDER_SENT,
+    EventType.ORDER_READY,
     EventType.ORDER_VOIDED,
     EventType.ORDER_PAID,
     EventType.ORDER_LINES_ADDED,
@@ -429,6 +430,27 @@ def _h_order_sent(session: Session, event: Event) -> ApplyResult:
     return ApplyResult(event.event_id, "duplicate", f"already {order.state}")
 
 
+def _h_order_ready(session: Session, event: Event) -> ApplyResult:
+    """Mark the lines the kitchen finished. The order's state doesn't change: ready is
+    about the food, not the bill."""
+    order = session.get(Order, event.payload["order_id"])
+    if order is None:
+        return ApplyResult(event.event_id, "ignored", "order not found")
+    marked = 0
+    for line in session.scalars(
+        select(OrderLine).where(
+            OrderLine.order_id == order.id,
+            OrderLine.id.in_(event.payload["line_ids"]),
+            OrderLine.ready_at.is_(None),
+        )
+    ):
+        line.ready_at = _utc(event.occurred_at)
+        marked += 1
+    if marked:
+        return ApplyResult(event.event_id, "applied")
+    return ApplyResult(event.event_id, "duplicate", "those lines were already ready")
+
+
 def _h_order_voided(session: Session, event: Event) -> ApplyResult:
     return _transition(session, event, VOIDED)
 
@@ -586,6 +608,7 @@ def _h_loyalty_recorded(session: Session, event: Event) -> ApplyResult:
 _HANDLERS: dict[str, Callable[[Session, Event], ApplyResult]] = {
     EventType.ORDER_PLACED: _h_order_placed,
     EventType.ORDER_SENT: _h_order_sent,
+    EventType.ORDER_READY: _h_order_ready,
     EventType.ORDER_PAID: _h_order_paid,
     EventType.ORDER_VOIDED: _h_order_voided,
     EventType.ORDER_LINES_ADDED: _h_order_lines_added,

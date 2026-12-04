@@ -25,6 +25,7 @@ from ..events.payloads import (
 from ..ids import Ulid
 from ..menu.service import TillMenu
 from ..models import Device, Location, MenuChange, OrderLine, Payment, Refund
+from ..orders.kitchen import KitchenTicket
 from ..orders.views import OrderView
 
 if TYPE_CHECKING:
@@ -254,6 +255,81 @@ class KitchenResponse(BaseModel):
     lines_sent: int  # lines the kitchen hadn't had; 0 means the ticket was a reprint
     replayed: bool = False
 
+
+class ReadyRequest(CommandIn):
+    pass
+
+
+class ReadyResponse(BaseModel):
+    order_id: str
+    lines_ready: int  # 0: nothing was waiting (another screen marked it first)
+    replayed: bool = False
+
+
+class KitchenModifierOut(BaseModel):
+    name: str
+    quantity: int
+
+
+class KitchenLineOut(BaseModel):
+    id: str
+    name: str  # the kitchen-facing name when the item has one
+    quantity: int
+    seat_number: int | None
+    course_number: int | None
+    modifiers: list[KitchenModifierOut]
+
+
+class KitchenTicketOut(BaseModel):
+    """An order's lines waiting in the kitchen, for the kitchen screen."""
+
+    order_id: str
+    order_number: int
+    channel: str
+    fulfillment: str
+    table_label: str | None
+    customer_note: str | None
+    sent_at: datetime  # when the longest-waiting line reached the kitchen
+    added: bool  # more items for an order the kitchen already finished part of
+    lines: list[KitchenLineOut]
+
+    @classmethod
+    def of(cls, ticket: KitchenTicket) -> KitchenTicketOut:
+        o = ticket.order
+        waiting = {line.id for line in ticket.lines}
+        modifiers: dict[str, list[KitchenModifierOut]] = {}
+        for line in ticket.lines:
+            parent = line.parent_line_id
+            if parent is not None and parent in waiting:
+                modifiers.setdefault(parent, []).append(
+                    KitchenModifierOut(name=_kitchen_name(line), quantity=line.quantity)
+                )
+        return cls(
+            order_id=o.id,
+            order_number=o.order_number,
+            channel=o.channel,
+            fulfillment=o.fulfillment,
+            table_label=o.table_label,
+            customer_note=o.customer_note,
+            sent_at=as_aware(ticket.sent_at),
+            added=ticket.added,
+            lines=[
+                KitchenLineOut(
+                    id=line.id,
+                    name=_kitchen_name(line),
+                    quantity=line.quantity,
+                    seat_number=line.seat_number,
+                    course_number=line.course_number,
+                    modifiers=modifiers.get(line.id, []),
+                )
+                for line in ticket.lines
+                if line.parent_line_id not in waiting
+            ],
+        )
+
+
+def _kitchen_name(line: OrderLine) -> str:
+    return line.kitchen_name_snapshot or line.name_snapshot
 
 
 
