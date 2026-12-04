@@ -36,7 +36,8 @@ def test_pins_are_hashed_unique_and_checked() -> None:
     with Session(make_engine()) as s:
         loc = create_location(s, org_name="MCH", name="CBD").id
         asha = create_staff(s, location_id=loc, name=" Asha ", role="manager", pin="4821")
-        assert asha.name == "Asha" and "4821" not in asha.pin_hash
+        # A salted hash, not the PIN. (Its random hex can happen to contain "4821".)
+        assert asha.name == "Asha" and asha.pin_hash.startswith("scrypt$")
         assert pin_matches("4821", asha.pin_hash) and not pin_matches("4822", asha.pin_hash)
 
         with pytest.raises(Conflict) as taken:

@@ -112,6 +112,12 @@ class OrderSent(OrderRef):
     line_ids: list[Ulid] | None = Field(default=None, max_length=MAX_ORDER_LINES)
 
 
+class OrderReady(OrderRef):
+    """The kitchen finished these lines: they leave the kitchen screen."""
+
+    line_ids: list[Ulid] = Field(min_length=1, max_length=MAX_ORDER_LINES)
+
+
 class OrderVoided(OrderRef):
     reason: str | None = Field(default=None, max_length=200)
     approved_by: Ulid | None = None  # the manager whose PIN approved it
@@ -202,6 +208,7 @@ PAYLOAD_SCHEMAS: dict[str, type[BaseModel]] = {
     EventType.ORDER_ADJUSTMENT_REMOVED: OrderAdjustmentRemoved,
     EventType.ORDER_REFUNDED: OrderRefunded,
     EventType.ORDER_SENT: OrderSent,
+    EventType.ORDER_READY: OrderReady,
     EventType.ORDER_VOIDED: OrderVoided,
     EventType.ORDER_PAID: OrderPaid,
     EventType.LOYALTY_RECORDED: LoyaltyRecorded,

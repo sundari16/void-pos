@@ -203,6 +203,38 @@ export interface KitchenResponse {
   replayed: boolean;
 }
 
+export interface KitchenLine {
+  id: string;
+  /** The kitchen-facing name when the item has one. */
+  name: string;
+  quantity: number;
+  seat_number: number | null;
+  course_number: number | null;
+  modifiers: { name: string; quantity: number }[];
+}
+
+/** An order's lines waiting in the kitchen, as the kitchen screen shows them. */
+export interface KitchenTicket {
+  order_id: string;
+  order_number: number;
+  channel: string;
+  fulfillment: string;
+  table_label: string | null;
+  customer_note: string | null;
+  /** When the longest-waiting line reached the kitchen. */
+  sent_at: string;
+  /** More items for an order the kitchen already finished part of. */
+  added: boolean;
+  lines: KitchenLine[];
+}
+
+export interface ReadyResponse {
+  order_id: string;
+  /** 0: nothing was waiting (another screen marked it first). */
+  lines_ready: number;
+  replayed: boolean;
+}
+
 export interface VoidRequest extends CommandIn {
   reason: string;
   /** Needed once the venue has a manager. */

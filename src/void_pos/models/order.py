@@ -71,6 +71,9 @@ class OrderLine(Base, TimestampMixin):
     # When the kitchen got this line (projected from order.sent); unset until then, so a
     # send after adding items prints only what's new.
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When the kitchen finished this line (projected from order.ready); it then leaves the
+    # kitchen screen.
+    ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Taken off the order (with its modifiers); kept for the record, left out of totals.
     removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .kitchen import KitchenTicket, ReadyOutcome, kitchen_queue, mark_ready
 from .service import (
     KitchenOutcome,
     OrderOutcome,
@@ -20,13 +21,17 @@ from .views import UNSETTLED, OrderView, list_orders, order_view, order_views
 __all__ = [
     "UNSETTLED",
     "KitchenOutcome",
+    "KitchenTicket",
     "OrderOutcome",
     "OrderView",
+    "ReadyOutcome",
     "VoidOutcome",
     "add_lines",
     "adjust_order",
     "get_order",
+    "kitchen_queue",
     "list_orders",
+    "mark_ready",
     "order_view",
     "order_views",
     "place_order",

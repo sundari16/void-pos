@@ -18,6 +18,7 @@ import type { AdminLocation, VenueDetailsIn } from "@/lib/adminTypes";
 
 function formFrom(location: AdminLocation): VenueDetailsIn {
   return {
+    name: location.name,
     business_name: location.business_name ?? "",
     abn: location.abn ?? "",
     address: location.address ?? "",
@@ -57,6 +58,11 @@ export default function VenuePage() {
       setBusy(false);
       return;
     }
+    if (form.name.trim() === "") {
+      setError("Give the venue a name, e.g. its suburb.");
+      setBusy(false);
+      return;
+    }
     try {
       const next = await api.updateVenue(location.id, {
         ...form,
@@ -83,6 +89,19 @@ export default function VenuePage() {
 
       <Card>
         <form onSubmit={submit} className="space-y-4" noValidate>
+          <Field
+            label="Venue name"
+            htmlFor={`${uid}-venue`}
+            hint="What the tills and the back office call this venue, e.g. its suburb."
+          >
+            <input
+              id={`${uid}-venue`}
+              value={form.name}
+              onChange={(e) => set("name", e.target.value)}
+              maxLength={200}
+              className={inputClass}
+            />
+          </Field>
           <Field label="Business name" htmlFor={`${uid}-name`} hint="The name at the top of receipts.">
             <input
               id={`${uid}-name`}

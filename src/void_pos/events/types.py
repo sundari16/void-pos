@@ -11,6 +11,7 @@ class EventType:
     ORDER_ADJUSTMENT_REMOVED = "order.adjustment_removed"
     ORDER_REFUNDED = "order.refunded"  # money given back against a payment
     ORDER_SENT = "order.sent"
+    ORDER_READY = "order.ready"  # the kitchen finished these lines
     ORDER_PAID = "order.paid"
     ORDER_VOIDED = "order.voided"
     LOYALTY_RECORDED = "loyalty.recorded"

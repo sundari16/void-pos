@@ -234,6 +234,7 @@ def _order_line(line: OrderLine) -> dict[str, Any]:
         "seat_number": line.seat_number,
         "course_number": line.course_number,
         "sent_at": as_aware(line.sent_at).isoformat() if line.sent_at else None,
+        "ready_at": as_aware(line.ready_at).isoformat() if line.ready_at else None,
         "removed_at": as_aware(line.removed_at).isoformat() if line.removed_at else None,
     }
 

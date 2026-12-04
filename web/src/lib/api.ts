@@ -10,6 +10,7 @@ import type {
   CommandIn,
   DeviceSession,
   KitchenResponse,
+  KitchenTicket,
   MenuItem,
   OrderResponse,
   OrderSummary,
@@ -18,6 +19,7 @@ import type {
   PaymentResponse,
   PlaceOrderRequest,
   PullResponse,
+  ReadyResponse,
   ReceiptOut,
   RefundRequest,
   RemoveLinesRequest,
@@ -158,6 +160,14 @@ export function createApi(fetchImpl: Fetch = (input, init) => fetch(input, init)
     },
     sendToKitchen(token: string, orderId: string, body: CommandIn): Promise<KitchenResponse> {
       return request(`/orders/${orderId}/send-to-kitchen`, { method: "POST", token, body });
+    },
+    /** Orders with items the kitchen has and hasn't finished, the longest-waiting first. */
+    kitchen(token: string, locationId: string): Promise<KitchenTicket[]> {
+      return request(`/locations/${locationId}/kitchen`, { token });
+    },
+    /** The kitchen finished what it had of this order; its ticket leaves the screen. */
+    markReady(token: string, orderId: string, body: CommandIn): Promise<ReadyResponse> {
+      return request(`/orders/${orderId}/ready`, { method: "POST", token, body });
     },
     voidOrder(token: string, orderId: string, body: VoidRequest): Promise<VoidResponse> {
       return request(`/orders/${orderId}/void`, { method: "POST", token, body });

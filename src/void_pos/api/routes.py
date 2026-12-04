@@ -23,7 +23,9 @@ from ..orders import (
     add_lines,
     adjust_order,
     get_order,
+    kitchen_queue,
     list_orders,
+    mark_ready,
     order_view,
     order_views,
     place_order,
@@ -54,6 +56,7 @@ from .schemas import (
     CommandIn,
     KitchenRequest,
     KitchenResponse,
+    KitchenTicketOut,
     OrderResponse,
     OrderSummary,
     PaymentResponse,
@@ -62,6 +65,8 @@ from .schemas import (
     PullResponse,
     PushRequest,
     PushResponse,
+    ReadyRequest,
+    ReadyResponse,
     ReceiptOut,
     ReceiptPrinted,
     RefundRequest,
@@ -192,6 +197,30 @@ def send_to_kitchen_route(
         ticket_bytes=outcome.ticket_bytes,
         lines_sent=outcome.lines_sent,
         replayed=outcome.replayed,
+    )
+
+
+@router.get(
+    "/locations/{location_id}/kitchen", response_model=list[KitchenTicketOut], tags=["kitchen"]
+)
+def read_kitchen(
+    location_id: str, session: SessionDep, principal: PrincipalDep
+) -> list[KitchenTicketOut]:
+    """The kitchen screen: every order with items the kitchen has been sent and hasn't
+    finished, the longest-waiting first."""
+    principal.require_location(location_id)
+    return [KitchenTicketOut.of(ticket) for ticket in kitchen_queue(session, location_id)]
+
+
+@router.post("/orders/{order_id}/ready", response_model=ReadyResponse, tags=["kitchen"])
+def ready_route(
+    order_id: str, body: ReadyRequest, session: SessionDep, device: DeviceDep
+) -> ReadyResponse:
+    """The kitchen finished what it had of this order; its ticket leaves the screen."""
+    outcome = mark_ready(session, device, order_id, _command(body))
+    session.commit()
+    return ReadyResponse(
+        order_id=order_id, lines_ready=outcome.lines_ready, replayed=outcome.replayed
     )
 
 
