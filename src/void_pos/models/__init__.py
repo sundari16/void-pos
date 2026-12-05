@@ -11,16 +11,21 @@ from .crm import Customer
 from .delivery import Delivery
 from .event import Event, SyncCounter
 from .loyalty import LoyaltyLedger
+from .marketing import Campaign, CampaignDelivery
+from .menu_schedule import MenuCategorySchedule
 from .order import Order, OrderAdjustment, OrderLine
 from .org import Device, DiningTable, Location, Org, Staff
 from .payment import Payment, Refund
 from .rostering import ClockEntry, RosteredShift, Timesheet
+from .social import SocialPostRecord
 
 __all__ = [
     "ACCEPTED",
     "REJECTED",
     "AggregatorOrder",
     "Base",
+    "Campaign",
+    "CampaignDelivery",
     "ClockEntry",
     "Customer",
     "Delivery",
@@ -31,6 +36,7 @@ __all__ = [
     "FeatureRequestVote",
     "Location",
     "LoyaltyLedger",
+    "MenuCategorySchedule",
     "MenuChange",
     "MenuItem",
     "MenuItemModifierGroup",
@@ -43,6 +49,7 @@ __all__ = [
     "Payment",
     "Refund",
     "RosteredShift",
+    "SocialPostRecord",
     "Staff",
     "SyncCounter",
     "Timesheet",

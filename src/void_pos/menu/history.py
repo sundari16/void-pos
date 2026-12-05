@@ -19,6 +19,8 @@ from sqlalchemy.orm import Session
 
 from ..errors import Conflict, InvalidRequest, NotFound
 from ..models import MenuChange, MenuItem, MenuItemModifierGroup, Modifier, ModifierGroup, OrderLine
+from ..models.catalog import ModifierModifierGroup
+from .nesting import check_nesting, sits_under_a_modifier
 
 ITEM_FIELDS = (
     "name",
@@ -148,6 +150,9 @@ def remove_item_row(session: Session, item: MenuItem) -> None:
 
 
 def remove_modifier_row(session: Session, modifier: Modifier) -> None:
+    session.execute(
+        delete(ModifierModifierGroup).where(ModifierModifierGroup.modifier_id == modifier.id)
+    )
     session.execute(
         update(OrderLine).where(OrderLine.modifier_id == modifier.id).values(modifier_id=None)
     )
@@ -285,6 +290,10 @@ def _revert_group_create(session: Session, change: MenuChange) -> MenuChange:
         raise Conflict(
             "the group still has modifiers or items; revert those changes first", code="in_use"
         )
+    if sits_under_a_modifier(session, group.id):
+        raise Conflict(
+            "the group is still offered under a modifier; take it off there first", code="in_use"
+        )
     before = group_snapshot(group)
     session.delete(group)
     session.flush()
@@ -320,6 +329,30 @@ def _revert_modifier_delete(session: Session, change: MenuChange) -> MenuChange:
     return _undo(change, session, "create", after=modifier_snapshot(modifier))
 
 
+def _revert_modifier_attach(session: Session, change: MenuChange) -> MenuChange:
+    group_id = (change.after or {})["modifier_group_id"]
+    link = session.get(ModifierModifierGroup, (change.entity_id, group_id))
+    if link is not None:
+        session.delete(link)
+        session.flush()
+    return _undo(change, session, "detach", before={"modifier_group_id": group_id})
+
+
+def _revert_modifier_detach(session: Session, change: MenuChange) -> MenuChange:
+    group_id = (change.before or {})["modifier_group_id"]
+    modifier = session.get(Modifier, change.entity_id)
+    if modifier is None:
+        raise NotFound("modifier not found")
+    group = session.get(ModifierGroup, group_id)
+    if group is None:
+        raise Conflict("that modifier group no longer exists", code="group_missing")
+    if session.get(ModifierModifierGroup, (modifier.id, group_id)) is None:
+        check_nesting(session, modifier, group)
+        session.add(ModifierModifierGroup(modifier_id=modifier.id, modifier_group_id=group_id))
+        session.flush()
+    return _undo(change, session, "attach", after={"modifier_group_id": group_id})
+
+
 _REVERTS: dict[tuple[str, str], Callable[[Session, MenuChange], MenuChange]] = {
     ("menu_item", "create"): _revert_item_create,
     ("menu_item", "update"): _revert_update,
@@ -332,4 +365,6 @@ _REVERTS: dict[tuple[str, str], Callable[[Session, MenuChange], MenuChange]] = {
     ("modifier", "create"): _revert_modifier_create,
     ("modifier", "update"): _revert_update,
     ("modifier", "delete"): _revert_modifier_delete,
+    ("modifier", "attach"): _revert_modifier_attach,
+    ("modifier", "detach"): _revert_modifier_detach,
 }

@@ -146,6 +146,17 @@ export function createAdminApi(
         method: "POST",
       });
     },
+    /** Nested modifiers: offer a group's choices whenever this modifier is chosen. */
+    attachGroupToModifier(modifierId: string, groupId: string): Promise<void> {
+      return request(`/menu/modifiers/${enc(modifierId)}/modifier-groups/${enc(groupId)}`, {
+        method: "POST",
+      });
+    },
+    detachGroupFromModifier(modifierId: string, groupId: string): Promise<void> {
+      return request(`/menu/modifiers/${enc(modifierId)}/modifier-groups/${enc(groupId)}`, {
+        method: "DELETE",
+      });
+    },
     menuChanges(locationId: string, limit = 50): Promise<MenuChange[]> {
       return request(`/locations/${enc(locationId)}/menu/changes`, {
         query: { limit: String(limit) },

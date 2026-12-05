@@ -8,9 +8,16 @@ from .board_routes import router as board_router
 from .delivery_routes import router as delivery_router
 from .device_routes import router as device_router
 from .errors import install_error_handlers
+from .marketing_routes import public_router as unsubscribe_router
+from .marketing_routes import router as marketing_router
+from .menu_bulk_routes import router as menu_bulk_router
 from .menu_routes import router as menu_router
+from .nested_modifier_routes import router as nested_modifier_router
 from .online_routes import router as online_router
+from .report_routes import router as report_router
+from .rostering_routes import router as rostering_router
 from .routes import router
+from .social_routes import router as social_router
 from .voice_routes import router as voice_router
 
 __all__ = [
@@ -20,8 +27,15 @@ __all__ = [
     "delivery_router",
     "device_router",
     "install_error_handlers",
+    "marketing_router",
+    "menu_bulk_router",
     "menu_router",
+    "nested_modifier_router",
     "online_router",
+    "report_router",
+    "rostering_router",
     "router",
+    "social_router",
+    "unsubscribe_router",
     "voice_router",
 ]

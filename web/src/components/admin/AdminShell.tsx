@@ -10,11 +10,16 @@ import { ErrorNote, Notice, primaryButton, secondaryButton, smallButton } from "
 const NAV = [
   { href: "/admin/menu", label: "Menu" },
   { href: "/admin/staff", label: "Staff" },
+  { href: "/admin/roster", label: "Roster" },
+  { href: "/admin/timesheets", label: "Timesheets" },
   { href: "/admin/tills", label: "Tills" },
   { href: "/admin/tables", label: "Tables" },
   { href: "/admin/customers", label: "Customers" },
+  { href: "/admin/marketing", label: "Marketing" },
   { href: "/admin/venue", label: "Venue" },
   { href: "/admin/sales", label: "Sales" },
+  { href: "/admin/reports", label: "Reports" },
+  { href: "/admin/social", label: "Social" },
   { href: "/admin/board", label: "Board" },
 ];
 

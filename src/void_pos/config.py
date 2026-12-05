@@ -63,6 +63,21 @@ class Settings(BaseSettings):
     twilio_from_number: str | None = None
     sendgrid_api_key: SecretStr | None = None
     sendgrid_from_email: str | None = None
+    # The venue's public web address (e.g. https://orders.example.com.au). Unsubscribe links
+    # in campaign messages are built from it. Unset = links point at the shop's own network.
+    public_web_url: str | None = None
+    # Signs the unsubscribe links. Unset = derived from the admin token.
+    unsubscribe_secret: SecretStr | None = None
+
+    # Social posts from the back office: "log" (no-op, the open-core default: nothing is
+    # published) or "meta" (Facebook / Instagram over the Graph API, with the venue's own
+    # Page id, Instagram account id and Page access token). The token is a secret: never
+    # logged, never returned by any endpoint. See docs/social.md.
+    social_poster: str = "log"
+    meta_page_id: str | None = None
+    meta_instagram_account_id: str | None = None
+    meta_page_access_token: SecretStr | None = None
+    meta_graph_version: str = "v27.0"
 
     # On-demand delivery dispatch: send a courier for an own-channel delivery order.
     # The open core ships the "mock" courier (fully testable, no network); "uber_direct"
@@ -99,6 +114,8 @@ class Settings(BaseSettings):
         "twilio_from_number",
         "sendgrid_api_key",
         "sendgrid_from_email",
+        "public_web_url",
+        "unsubscribe_secret",
         "aggregator_webhook_secret",
         "deputy_endpoint",
         "deputy_access_token",
@@ -108,6 +125,13 @@ class Settings(BaseSettings):
     )
     @classmethod
     def _blank_is_unset(cls, value: Any) -> Any:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator(
+        "meta_page_id", "meta_instagram_account_id", "meta_page_access_token", mode="before"
+    )
+    @classmethod
+    def _blank_meta_is_unset(cls, value: Any) -> Any:
         return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("admin_token")

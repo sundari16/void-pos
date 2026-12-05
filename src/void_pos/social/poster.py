@@ -11,6 +11,7 @@ the mock and the real adapter refuse the same posts.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -21,7 +22,20 @@ log = logging.getLogger(__name__)
 Network = Literal["facebook", "instagram"]
 
 INSTAGRAM_CAPTION_MAX = 2200
+INSTAGRAM_HASHTAG_MAX = 30
+INSTAGRAM_MENTION_MAX = 20
 FACEBOOK_TEXT_MAX = 63206
+
+_HASHTAG = re.compile(r"(?<!\w)#\w+")
+_MENTION = re.compile(r"(?<!\w)@\w+")
+
+
+def count_hashtags(text: str) -> int:
+    return len(_HASHTAG.findall(text))
+
+
+def count_mentions(text: str) -> int:
+    return len(_MENTION.findall(text))
 
 
 @dataclass(frozen=True)
@@ -61,6 +75,16 @@ def validate_post(post: SocialPost) -> None:
         if len(post.text) > INSTAGRAM_CAPTION_MAX:
             raise InvalidRequest(
                 f"an Instagram caption is at most {INSTAGRAM_CAPTION_MAX} characters",
+                code="invalid_social_post",
+            )
+        if count_hashtags(post.text) > INSTAGRAM_HASHTAG_MAX:
+            raise InvalidRequest(
+                f"an Instagram caption takes at most {INSTAGRAM_HASHTAG_MAX} hashtags",
+                code="invalid_social_post",
+            )
+        if count_mentions(post.text) > INSTAGRAM_MENTION_MAX:
+            raise InvalidRequest(
+                f"an Instagram caption takes at most {INSTAGRAM_MENTION_MAX} @ mentions",
                 code="invalid_social_post",
             )
     elif len(post.text) > FACEBOOK_TEXT_MAX:

@@ -37,6 +37,7 @@ from ..balance import (
     refunded_cents,
 )
 from ..clock import as_aware
+from ..linetree import subtree_ids
 from ..models import (
     Customer,
     Device,
@@ -236,9 +237,9 @@ def _change_problem(
             line = by_id.get(line_id)
             if line is None or line.parent_line_id is not None:
                 return "unknown_line", f"line {line_id} isn't an item on this order"
-        gone = set(payload["line_ids"])
-        lines = [x for x in lines if x.id not in gone and x.parent_line_id not in gone]
-        needs_approval = any(by_id[i].sent_at is not None for i in gone)
+        gone = subtree_ids(lines, payload["line_ids"])  # each item with all under it
+        lines = [x for x in lines if x.id not in gone]
+        needs_approval = any(by_id[i].sent_at is not None for i in payload["line_ids"])
     elif event_type == EventType.ORDER_ADJUSTED:
         adj = payload["adjustment"]
         if session.get(OrderAdjustment, adj["id"]) is not None:
@@ -356,10 +357,27 @@ def _h_order_placed(session: Session, event: Event) -> ApplyResult:
     return ApplyResult(event.event_id, "applied")
 
 
+def _parents_first(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The lines with every parent ahead of what sits under it (items, then modifiers,
+    then sub-modifiers), otherwise in the order sent: a child row is never written before
+    the row it points at."""
+    by_id = {line["id"]: line for line in lines}
+
+    def depth(line: dict[str, Any]) -> int:
+        steps = 0
+        parent = by_id.get(line.get("parent_line_id"))
+        while parent is not None and steps < len(lines):
+            steps += 1
+            parent = by_id.get(parent.get("parent_line_id"))
+        return steps
+
+    return sorted(lines, key=depth)
+
+
 def _add_lines(
     session: Session, event: Event, order_id: str, lines: list[dict[str, Any]]
 ) -> None:
-    for line in lines:
+    for line in _parents_first(lines):
         session.add(
             OrderLine(
                 id=line["id"],
@@ -515,15 +533,11 @@ def _h_order_lines_removed(session: Session, event: Event) -> ApplyResult:
     order = _unsettled_order(session, event)
     if isinstance(order, ApplyResult):
         return order
-    gone = set(event.payload["line_ids"])
-    for line in session.scalars(
-        select(OrderLine).where(
-            OrderLine.order_id == order.id,
-            OrderLine.removed_at.is_(None),
-            (OrderLine.id.in_(gone)) | (OrderLine.parent_line_id.in_(gone)),
-        )
-    ):
-        line.removed_at = _utc(event.occurred_at)
+    lines = active_lines(session, order.id)
+    gone = subtree_ids(lines, event.payload["line_ids"])  # each item with all under it
+    for line in lines:
+        if line.id in gone:
+            line.removed_at = _utc(event.occurred_at)
     return _settled(session, event, order)
 
 

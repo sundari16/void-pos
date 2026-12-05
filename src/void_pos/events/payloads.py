@@ -14,6 +14,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..ids import Ulid
+from ..linetree import MAX_LINE_DEPTH
 from ..totals import total_cents
 from .types import EventType
 
@@ -30,7 +31,8 @@ class _Payload(BaseModel):
 
 
 class OrderLineIn(_Payload):
-    """One order line. A modifier is a child line pointing at its item line."""
+    """One order line. A modifier is a child line pointing at its item line; a modifier's
+    own choice (a sub-modifier) is a child line pointing at that modifier's line."""
 
     id: Ulid
     parent_line_id: Ulid | None = None
@@ -47,22 +49,33 @@ class OrderLineIn(_Payload):
 
 
 def check_line_tree(lines: list[OrderLineIn]) -> None:
-    """Modifiers sit one level under an item in the same order; prices add up to >= 0."""
+    """Modifiers sit under an item in the same order, and a modifier's own choices under
+    that modifier: item -> modifier -> sub-modifier and no deeper. Prices add up to >= 0."""
     ids = [line.id for line in lines]
     if len(set(ids)) != len(ids):
         raise ValueError("line ids must be unique within an order")
-    item_ids = {line.id for line in lines if line.parent_line_id is None}
-    if not item_ids:
+    by_id = {line.id: line for line in lines}
+    if all(line.parent_line_id is not None for line in lines):
         raise ValueError("an order needs at least one item line")
     for line in lines:
         if line.parent_line_id is None:
             if line.unit_price_cents < 0:
                 raise ValueError(f"item line {line.id} can't have a negative price")
-        elif line.parent_line_id not in item_ids:
+            continue
+        parent = by_id.get(line.parent_line_id)
+        if parent is None:
             raise ValueError(
                 f"modifier line {line.id} must point at an item line in the same order"
             )
-        elif line.seat_number is not None or line.course_number is not None:
+        if parent.parent_line_id is not None:
+            # Under a modifier: that modifier must sit straight under an item.
+            item = by_id.get(parent.parent_line_id)
+            if item is None or item.parent_line_id is not None:
+                raise ValueError(
+                    f"modifier line {line.id} is nested too deep: an item, its modifiers and "
+                    f"their own choices make {MAX_LINE_DEPTH} levels, and that is the limit"
+                )
+        if line.seat_number is not None or line.course_number is not None:
             raise ValueError(
                 f"modifier line {line.id} can't have its own seat or course; set them on its item"
             )
@@ -94,7 +107,8 @@ class OrderRef(_Payload):
 
 class OrderLinesAdded(_Payload):
     """More items for an order already placed (a table orders dessert). New item lines,
-    each with its own modifiers; the lines already on the order don't change."""
+    each with its own modifiers (and their sub-modifiers); the lines already on the order
+    don't change."""
 
     order_id: Ulid
     lines: list[OrderLineIn] = Field(min_length=1, max_length=500)
@@ -142,7 +156,8 @@ class _Approved(_Payload):
 
 
 class OrderLinesRemoved(_Approved):
-    """Items taken off an open order, each with its modifiers."""
+    """Items taken off an open order, each with everything under it (its modifiers and
+    their sub-modifiers)."""
 
     order_id: Ulid
     line_ids: list[Ulid] = Field(min_length=1, max_length=500)

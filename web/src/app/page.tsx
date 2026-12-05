@@ -46,6 +46,7 @@ import { TablesPanel } from "@/components/TablesPanel";
 import { OrderTicket } from "@/components/OrderTicket";
 import { PairTill } from "@/components/PairTill";
 import { PaymentPanel } from "@/components/PaymentPanel";
+import { ClockButton } from "@/components/ClockDialog";
 import { PinPrompt } from "@/components/PinPrompt";
 import { PlacedLines } from "@/components/PlacedLines";
 import { ReceiptDialog } from "@/components/ReceiptDialog";
@@ -606,6 +607,7 @@ export default function PosPage() {
           >
             Tables
           </button>
+          <ClockButton token={till.token} />
           <button
             onClick={() => setSoldOutMode((on) => !on)}
             aria-pressed={soldOutMode}
