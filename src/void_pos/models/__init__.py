@@ -10,6 +10,7 @@ from .catalog import MenuChange, MenuItem, MenuItemModifierGroup, Modifier, Modi
 from .crm import Customer
 from .delivery import Delivery
 from .event import Event, SyncCounter
+from .kitchen import KitchenStation, KitchenStationCategory
 from .loyalty import LoyaltyLedger
 from .order import Order, OrderAdjustment, OrderLine
 from .org import Device, DiningTable, Location, Org, Staff
@@ -29,6 +30,8 @@ __all__ = [
     "Event",
     "FeatureRequest",
     "FeatureRequestVote",
+    "KitchenStation",
+    "KitchenStationCategory",
     "Location",
     "LoyaltyLedger",
     "MenuChange",

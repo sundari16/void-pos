@@ -14,6 +14,7 @@ from .api import (
     delivery_router,
     device_router,
     install_error_handlers,
+    kitchen_router,
     menu_router,
     online_router,
     router,
@@ -43,6 +44,7 @@ app.include_router(online_router)
 app.include_router(aggregator_router)
 app.include_router(delivery_router)
 app.include_router(voice_router)
+app.include_router(kitchen_router)
 
 
 @app.get("/health", tags=["health"])

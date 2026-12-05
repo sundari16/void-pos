@@ -8,6 +8,7 @@ from .board_routes import router as board_router
 from .delivery_routes import router as delivery_router
 from .device_routes import router as device_router
 from .errors import install_error_handlers
+from .kitchen_routes import router as kitchen_router
 from .menu_routes import router as menu_router
 from .online_routes import router as online_router
 from .routes import router
@@ -20,6 +21,7 @@ __all__ = [
     "delivery_router",
     "device_router",
     "install_error_handlers",
+    "kitchen_router",
     "menu_router",
     "online_router",
     "router",

@@ -25,6 +25,7 @@ class KitchenTicket:
     void_reason: str | None = None  # set: this ticket cancels the order in the kitchen
     heading: str = "ORDER"  # ADDED for items added later, REPRINT for a copy
     table_label: str | None = None
+    station: str | None = None  # the kitchen station this ticket is for, when there are several
 
 
 def build_kitchen_ticket(
