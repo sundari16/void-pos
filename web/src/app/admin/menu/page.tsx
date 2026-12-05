@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useAdminLocation } from "@/components/admin/AdminProvider";
 import { ItemEditor } from "@/components/admin/menu/ItemEditor";
@@ -60,6 +61,9 @@ export default function MenuPage() {
         <button onClick={load} className={smallButton}>
           Refresh
         </button>
+        <Link href="/admin/menu/bulk" className={smallButton}>
+          Bulk edit
+        </Link>
         <button onClick={() => setEditing("new")} disabled={!menu} className={primaryButton}>
           Add item
         </button>

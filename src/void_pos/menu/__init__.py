@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .history import list_changes, revert_change
+from .schedule import scheduled_till_menu as till_menu  # till menu with category hours
 from .service import (
     attach_modifier_group,
     bulk_update_items,
@@ -15,7 +16,6 @@ from .service import (
     get_modifier_group,
     list_items,
     list_modifier_groups,
-    till_menu,
     update_item,
     update_modifier,
     update_modifier_group,

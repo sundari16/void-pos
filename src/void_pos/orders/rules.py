@@ -26,6 +26,7 @@ from ..clock import local_time
 from ..errors import Conflict, InvalidRequest
 from ..events.payloads import OrderLineIn
 from ..menu.availability import in_window
+from ..menu.schedule import load_hours
 from ..models import Location, MenuItem, MenuItemModifierGroup, Modifier, ModifierGroup
 
 
@@ -34,6 +35,7 @@ def check_order_lines(
 ) -> None:
     now = local_time(location.timezone, at)
     items_by_line = {line.id: line for line in lines if line.parent_line_id is None}
+    hours = load_hours(session, location.id)  # category selling hours
 
     item_ids = {line.menu_item_id for line in items_by_line.values() if line.menu_item_id}
     items = {
@@ -64,6 +66,10 @@ def check_order_lines(
                 line_id=line.id,
                 menu_item_id=line.menu_item_id,
             )
+        hours.require_open(
+            item.category, name=line.name_snapshot, line_id=line.id,
+            menu_item_id=line.menu_item_id, timezone=location.timezone, at=at,
+        )
 
     groups_of: dict[str, set[str]] = defaultdict(set)
     for item_id, group_id in session.execute(
