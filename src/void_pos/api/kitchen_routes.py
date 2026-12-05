@@ -50,13 +50,13 @@ def _overview(session: Session, location_id: str) -> StationsOut:
     )
 
 
-@router.get("/locations/{location_id}/kitchen-stations", response_model=StationsOut, tags=["kitchen"])
+@router.get("/admin/locations/{location_id}/kitchen-stations", response_model=StationsOut, tags=["kitchen"])
 def read_stations(location_id: str, session: SessionDep, _: AdminDep) -> StationsOut:
     return _overview(session, location_id)
 
 
 @router.post(
-    "/locations/{location_id}/kitchen-stations",
+    "/admin/locations/{location_id}/kitchen-stations",
     response_model=StationOut,
     status_code=status.HTTP_201_CREATED,
     tags=["kitchen"],
@@ -76,7 +76,7 @@ def add_station(
     return StationOut.of(station)
 
 
-@router.patch("/kitchen-stations/{station_id}", response_model=StationOut, tags=["kitchen"])
+@router.patch("/admin/kitchen-stations/{station_id}", response_model=StationOut, tags=["kitchen"])
 def change_station(
     station_id: str, body: StationPatch, session: SessionDep, _: AdminDep
 ) -> StationOut:
@@ -86,7 +86,7 @@ def change_station(
 
 
 @router.delete(
-    "/kitchen-stations/{station_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["kitchen"]
+    "/admin/kitchen-stations/{station_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["kitchen"]
 )
 def remove_station(station_id: str, session: SessionDep, _: AdminDep) -> None:
     delete_station(session, station_id)
@@ -94,7 +94,7 @@ def remove_station(station_id: str, session: SessionDep, _: AdminDep) -> None:
 
 
 @router.put(
-    "/locations/{location_id}/kitchen-station-categories",
+    "/admin/locations/{location_id}/kitchen-station-categories",
     response_model=StationsOut,
     tags=["kitchen"],
 )
@@ -107,7 +107,7 @@ def assign_category(
 
 
 @router.post(
-    "/kitchen-stations/{station_id}/print-test", response_model=TestPageOut, tags=["kitchen"]
+    "/admin/kitchen-stations/{station_id}/print-test", response_model=TestPageOut, tags=["kitchen"]
 )
 def print_test(
     station_id: str, session: SessionDep, rasterizer: RasterizerDep, _: AdminDep
