@@ -17,6 +17,7 @@ from .api import (
     marketing_router,
     menu_bulk_router,
     menu_router,
+    nested_modifier_router,
     online_router,
     report_router,
     rostering_router,
@@ -44,6 +45,7 @@ app.include_router(device_router)
 app.include_router(router)
 app.include_router(menu_router)
 app.include_router(menu_bulk_router)
+app.include_router(nested_modifier_router)
 app.include_router(admin_router)
 app.include_router(board_router)
 app.include_router(online_router)

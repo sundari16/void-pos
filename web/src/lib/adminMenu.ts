@@ -2,7 +2,7 @@
 // describing a menu change for people, and laying out an order's lines.
 
 import { formatCents, formatDelta } from "./money";
-import type { MenuChange, OrderLineOut, TillMenu } from "./adminTypes";
+import type { MenuChange, Modifier, ModifierGroup, OrderLineOut, TillMenu } from "./adminTypes";
 import { displayTime } from "./adminForms";
 
 export const UNCATEGORISED = "Uncategorised";
@@ -40,6 +40,36 @@ export function categoriesOf(items: { category: string | null }[]): string[] {
   const names = new Set<string>();
   for (const item of items) if (item.category?.trim()) names.add(item.category.trim());
   return [...names].sort((a, b) => a.localeCompare(b));
+}
+
+// --- nested modifiers ----------------------------------------------------------------
+
+/** The groups a modifier asks for once it is chosen (Butter Chicken, then "Spice level"). */
+export function groupsOpenedBy(menu: TillMenu, modifier: Modifier): ModifierGroup[] {
+  const byId = new Map(menu.modifier_groups.map((g) => [g.id, g]));
+  return (modifier.modifier_group_ids ?? []).flatMap((id) => byId.get(id) ?? []);
+}
+
+/** The modifiers that ask for this group once they are chosen. */
+export function modifiersOpening(menu: TillMenu, groupId: string): Modifier[] {
+  return menu.modifier_groups.flatMap((g) =>
+    g.modifiers.filter((m) => m.modifier_group_ids?.includes(groupId)),
+  );
+}
+
+/** The groups that could still go under this modifier. Mirrors the server's rule: choices
+ *  go two levels deep and never loop, so a modifier whose own group is asked after another
+ *  modifier can't ask for more, and a group whose modifiers ask for more can't be asked
+ *  after one. */
+export function nestableGroups(menu: TillMenu, modifier: Modifier): ModifierGroup[] {
+  if (modifiersOpening(menu, modifier.group_id).length > 0) return [];
+  const opened = new Set(modifier.modifier_group_ids ?? []);
+  return menu.modifier_groups.filter(
+    (g) =>
+      g.id !== modifier.group_id &&
+      !opened.has(g.id) &&
+      !g.modifiers.some((m) => m.modifier_group_ids?.length),
+  );
 }
 
 // --- change history ------------------------------------------------------------------
@@ -111,6 +141,11 @@ export function describeChange(change: MenuChange, names: Map<string, string>): 
     case "detach": {
       const ref = (change.after ?? change.before)?.modifier_group_id;
       const group = typeof ref === "string" ? (names.get(ref) ?? "a modifier group") : "a group";
+      if (change.entity === "modifier") {
+        // Nested modifiers: the group is asked for after this modifier is chosen.
+        const verb = change.action === "attach" ? "now asks for" : "no longer asks for";
+        return `${prefix}${subject}: ${verb} “${group}”`;
+      }
       const verb = change.action === "attach" ? "added" : "removed";
       return `${prefix}${subject}: ${verb} group “${group}”`;
     }
@@ -146,10 +181,13 @@ export interface LineRow {
   quantity: number;
   amountCents: number;
   isModifier: boolean;
+  /** 0 an item, 1 its modifier, 2 a modifier's own choice (the spice level of a curry). */
+  depth: number;
 }
 
-/** An order's lines as rows, each item followed by its modifiers. A modifier's quantity is
- *  per unit of its item, so its amount is price x quantity x the item's quantity. */
+/** An order's lines as rows, each item followed by its modifiers and each modifier by its
+ *  own choices. A modifier's quantity is per unit of its item, so its amount is price x
+ *  quantity x the item's quantity; a modifier's own choice is per unit of that modifier. */
 export function lineRows(allLines: OrderLineOut[]): LineRow[] {
   const lines = allLines.filter((line) => !line.removed); // taken off the order
   const children = new Map<string, OrderLineOut[]>();
@@ -169,6 +207,7 @@ export function lineRows(allLines: OrderLineOut[]): LineRow[] {
       quantity: line.quantity,
       amountCents: line.unit_price_cents * line.quantity,
       isModifier: false,
+      depth: 0,
     });
     for (const child of children.get(line.id) ?? []) {
       rows.push({
@@ -177,7 +216,18 @@ export function lineRows(allLines: OrderLineOut[]): LineRow[] {
         quantity: child.quantity,
         amountCents: child.unit_price_cents * child.quantity * line.quantity,
         isModifier: true,
+        depth: 1,
       });
+      for (const nested of children.get(child.id) ?? []) {
+        rows.push({
+          id: nested.id,
+          name: nested.name,
+          quantity: nested.quantity,
+          amountCents: nested.unit_price_cents * nested.quantity * child.quantity * line.quantity,
+          isModifier: true,
+          depth: 2,
+        });
+      }
     }
   }
   return rows;

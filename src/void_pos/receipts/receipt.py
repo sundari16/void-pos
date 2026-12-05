@@ -4,7 +4,6 @@ included, and the words "Tax invoice". Without one it is a plain receipt."""
 
 from __future__ import annotations
 
-from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -13,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from ..clock import as_aware, utcnow
 from ..devices import get_location
-from ..models import OrderLine
+from ..linetree import walk
 from ..orders.views import OrderView
 from ..totals import extended_quantities
 from .venue import format_abn
@@ -27,6 +26,7 @@ class ReceiptLine:
     name: str
     amount_cents: int  # the line's extended amount
     is_modifier: bool
+    depth: int = 0  # 0 an item, 1 its modifier, 2 a modifier's own choice (sub-modifier)
 
 
 @dataclass(frozen=True)
@@ -74,26 +74,17 @@ def _adjustment_name(kind: str, basis: str, value: int) -> str:
 def build_receipt(session: Session, view: OrderView) -> Receipt:
     order = view.order
     location = get_location(session, order.location_id)
-    qty = extended_quantities(view.active_lines)
-    children: dict[str, list[OrderLine]] = defaultdict(list)
     active = view.active_lines
-    for line in active:
-        if line.parent_line_id is not None:
-            children[line.parent_line_id].append(line)
-    ordered = [
-        line
-        for item in active
-        if item.parent_line_id is None
-        for line in (item, *children[item.id])
-    ]
+    qty = extended_quantities(active)
     lines = [
         ReceiptLine(
             quantity=line.quantity,
             name=line.name_snapshot,
             amount_cents=line.unit_price_cents * qty[line.id],
-            is_modifier=line.parent_line_id is not None,
+            is_modifier=depth > 0,
+            depth=depth,
         )
-        for line in ordered
+        for line, depth in walk(active)
     ]
     payments: list[ReceiptPayment] = []
     for p in view.payments:

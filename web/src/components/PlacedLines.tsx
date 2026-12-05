@@ -1,7 +1,7 @@
 "use client";
 
 import { formatCents, formatDelta } from "@/lib/money";
-import { placedItemCents, placedItems } from "@/lib/placed";
+import { isNestedChoice, placedItemCents, placedItems } from "@/lib/placed";
 import type { OrderLineOut } from "@/lib/types";
 
 /** What is already on a placed order, marking what the kitchen hasn't had. With
@@ -29,7 +29,7 @@ export function PlacedLines({
             {modifiers.length > 0 && (
               <ul className="mt-0.5 text-sm text-muted">
                 {modifiers.map((m) => (
-                  <li key={m.id}>
+                  <li key={m.id} className={isNestedChoice({ line, modifiers }, m) ? "pl-4" : ""}>
                     + {m.quantity > 1 ? `${m.quantity}× ` : ""}
                     {m.name}
                     {m.unit_price_cents !== 0 && ` ${formatDelta(m.unit_price_cents * m.quantity)}`}

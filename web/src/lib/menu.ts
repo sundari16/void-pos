@@ -43,27 +43,65 @@ export function windowLabel(from: string | null, to: string | null): string | nu
   return null;
 }
 
+/** The item's modifier groups. A modifier that opens groups of its own (Butter Chicken
+ *  opens "Spice level") carries them in `groups`, for the dialog to offer once it is
+ *  chosen. Choices go two levels deep and no further. */
 export function groupsFor(item: TillMenuItem, menu: TillMenu): ModifierGroup[] {
   const byId = new Map(menu.modifier_groups.map((g) => [g.id, g]));
-  return item.modifier_group_ids.flatMap((id) => byId.get(id) ?? []);
+  return item.modifier_group_ids.flatMap((id) => {
+    const group = byId.get(id);
+    return group ? [withNestedGroups(group, byId)] : [];
+  });
 }
 
-/** Chosen modifiers, by modifier id, with how many of each (per unit of the item). */
+function withNestedGroups(group: ModifierGroup, byId: Map<string, ModifierGroup>): ModifierGroup {
+  if (!group.modifiers.some((m) => m.modifier_group_ids?.length)) return group;
+  return {
+    ...group,
+    modifiers: group.modifiers.map((m) => {
+      const groups = (m.modifier_group_ids ?? []).flatMap((id) => byId.get(id) ?? []);
+      return groups.length > 0 ? { ...m, groups } : m;
+    }),
+  };
+}
+
+/** Chosen modifiers with how many of each, per unit of what they sit under. A choice on
+ *  the item is keyed by its modifier id; a choice under a chosen modifier (a nested
+ *  choice) by "<that modifier's id>/<its own id>". */
 export type Selection = Record<string, number>;
 
-export function chosenCount(group: ModifierGroup, selection: Selection): number {
-  return group.modifiers.reduce((sum, m) => sum + (selection[m.id] ?? 0), 0);
+/** A modifier's key in a selection; `under` is the id of the modifier it sits under. */
+export function selectionKey(modifierId: string, under?: string): string {
+  return under ? `${under}/${modifierId}` : modifierId;
+}
+
+export function chosenCount(group: ModifierGroup, selection: Selection, under?: string): number {
+  return group.modifiers.reduce((sum, m) => sum + (selection[selectionKey(m.id, under)] ?? 0), 0);
+}
+
+/** Take a choice out, and with it whatever was chosen under it. */
+function drop(selection: Selection, key: string): void {
+  delete selection[key];
+  for (const other of Object.keys(selection)) {
+    if (other.startsWith(`${key}/`)) delete selection[other];
+  }
 }
 
 /** Tap a modifier: a pick-one group swaps its choice; otherwise it toggles on or off. */
-export function toggle(group: ModifierGroup, selection: Selection, modifierId: string): Selection {
+export function toggle(
+  group: ModifierGroup,
+  selection: Selection,
+  modifierId: string,
+  under?: string,
+): Selection {
   const next = { ...selection };
-  if (next[modifierId]) {
-    delete next[modifierId];
+  const key = selectionKey(modifierId, under);
+  if (next[key]) {
+    drop(next, key);
     return next;
   }
-  if (group.max_select === 1) for (const m of group.modifiers) delete next[m.id];
-  next[modifierId] = 1;
+  if (group.max_select === 1) for (const m of group.modifiers) drop(next, selectionKey(m.id, under));
+  next[key] = 1;
   return next;
 }
 
@@ -73,33 +111,45 @@ export function setCount(
   selection: Selection,
   modifierId: string,
   count: number,
+  under?: string,
 ): Selection {
   const next = { ...selection };
-  const others = chosenCount(group, selection) - (selection[modifierId] ?? 0);
+  const key = selectionKey(modifierId, under);
+  const others = chosenCount(group, selection, under) - (selection[key] ?? 0);
   const limit = group.max_select === null ? 99 : group.max_select - others;
   const clamped = Math.max(0, Math.min(count, limit));
-  if (clamped === 0) delete next[modifierId];
-  else next[modifierId] = clamped;
+  if (clamped === 0) drop(next, key);
+  else next[key] = clamped;
   return next;
 }
 
-/** What still has to change before the item can go on the order, as plain sentences. */
+/** What still has to change before the item can go on the order, as plain sentences.
+ *  A chosen modifier's own groups are checked too ("... from Spice level for Butter
+ *  Chicken"). */
 export function selectionProblems(
   groups: ModifierGroup[],
   selection: Selection,
   at: string,
 ): string[] {
   const problems: string[] = [];
-  for (const group of groups) {
-    const count = chosenCount(group, selection);
+  const check = (group: ModifierGroup, under?: Modifier) => {
+    const count = chosenCount(group, selection, under?.id);
+    const name = under ? `${group.name} for ${under.name}` : group.name;
     if (!groupOnSale(group, at)) {
-      if (count > 0) problems.push(`${group.name} isn't available now`);
-      continue;
+      if (count > 0) problems.push(`${name} isn't available now`);
+      return;
     }
     if (count < group.min_select) {
-      problems.push(`Choose ${group.min_select === 1 ? "one" : `at least ${group.min_select}`} from ${group.name}`);
+      problems.push(`Choose ${group.min_select === 1 ? "one" : `at least ${group.min_select}`} from ${name}`);
     } else if (group.max_select !== null && count > group.max_select) {
-      problems.push(`Choose at most ${group.max_select} from ${group.name}`);
+      problems.push(`Choose at most ${group.max_select} from ${name}`);
+    }
+  };
+  for (const group of groups) {
+    check(group);
+    for (const modifier of group.modifiers) {
+      if (!selection[modifier.id]) continue;
+      for (const nested of modifier.groups ?? []) check(nested, modifier);
     }
   }
   return problems;
@@ -116,10 +166,30 @@ export function limitLabel(group: ModifierGroup): string {
 export interface ChosenModifier {
   modifier: Modifier;
   quantity: number;
+  /** What was chosen under this modifier (nested choices), each per unit of it. */
+  children?: ChosenModifier[];
 }
 
 export function chosenModifiers(groups: ModifierGroup[], selection: Selection): ChosenModifier[] {
   return groups.flatMap((g) =>
-    g.modifiers.flatMap((m) => (selection[m.id] ? [{ modifier: m, quantity: selection[m.id] }] : [])),
+    g.modifiers.flatMap((m): ChosenModifier[] => {
+      const quantity = selection[m.id];
+      if (!quantity) return [];
+      const children = (m.groups ?? []).flatMap((nested) =>
+        nested.modifiers.flatMap((n) => {
+          const count = selection[selectionKey(n.id, m.id)];
+          return count ? [{ modifier: n, quantity: count }] : [];
+        }),
+      );
+      return [children.length > 0 ? { modifier: m, quantity, children } : { modifier: m, quantity }];
+    }),
+  );
+}
+
+/** What the chosen modifiers add to one unit of the item, nested choices included. */
+export function chosenCents(chosen: ChosenModifier[]): number {
+  return chosen.reduce(
+    (sum, c) => sum + c.quantity * (c.modifier.price_delta_cents + chosenCents(c.children ?? [])),
+    0,
   );
 }

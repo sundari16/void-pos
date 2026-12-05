@@ -70,7 +70,9 @@ export function OrderDialog({
             {lineRows(order.lines).map((row) => (
               <li
                 key={row.id}
-                className={`flex justify-between gap-3 px-3 py-2 ${row.isModifier ? "pl-8 text-sm text-muted" : ""}`}
+                className={`flex justify-between gap-3 px-3 py-2 ${
+                  row.isModifier ? `${row.depth === 2 ? "pl-12" : "pl-8"} text-sm text-muted` : ""
+                }`}
               >
                 <span>
                   {row.isModifier ? "+ " : ""}

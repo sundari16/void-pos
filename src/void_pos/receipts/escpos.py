@@ -63,7 +63,10 @@ def encode_receipt(
     out += receipt.ordered_at.encode("ascii") + LF + rule
     for line in receipt.lines:
         if line.is_modifier:
-            label = f"  + {line.name}" if line.quantity == 1 else f"  + {line.quantity}x {line.name}"
+            # Two spaces in per level: a modifier's own choice sits under its modifier.
+            indent = "  " * max(line.depth, 1)
+            what = line.name if line.quantity == 1 else f"{line.quantity}x {line.name}"
+            label = f"{indent}+ {what}"
             amount = money(line.amount_cents) if line.amount_cents else ""
         else:
             label, amount = f"{line.quantity}x {line.name}", money(line.amount_cents)

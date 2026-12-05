@@ -113,7 +113,7 @@ function Paper({ receipt }: { receipt: ReceiptOut }) {
               key={i}
               left={
                 line.is_modifier
-                  ? `  + ${line.quantity > 1 ? `${line.quantity}x ` : ""}${line.name}`
+                  ? `${line.depth === 2 ? "    " : "  "}+ ${line.quantity > 1 ? `${line.quantity}x ` : ""}${line.name}`
                   : `${line.quantity}x ${line.name}`
               }
               right={line.is_modifier && line.amount_cents === 0 ? "" : formatCents(line.amount_cents)}

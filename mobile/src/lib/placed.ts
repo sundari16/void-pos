@@ -13,31 +13,42 @@ import type {
 
 export interface PlacedItem {
   line: OrderLineOut;
+  /** Its modifier lines in order, each followed by that modifier's own choices. */
   modifiers: OrderLineOut[];
 }
 
 /** Item lines in order, each with its modifier lines (lines taken off left out). */
 export function placedItems(lines: OrderLineOut[]): PlacedItem[] {
-  const items: PlacedItem[] = [];
-  const byId = new Map<string, PlacedItem>();
-  for (const line of lines) {
-    if (line.removed) continue;
-    if (line.parent_line_id === null) {
-      const item = { line, modifiers: [] };
-      items.push(item);
-      byId.set(line.id, item);
-    }
+  const live = lines.filter((line) => !line.removed);
+  const under = new Map<string, OrderLineOut[]>();
+  for (const line of live) {
+    if (line.parent_line_id === null) continue;
+    const siblings = under.get(line.parent_line_id);
+    if (siblings) siblings.push(line);
+    else under.set(line.parent_line_id, [line]);
   }
-  for (const line of lines) {
-    if (line.removed) continue;
-    if (line.parent_line_id !== null) byId.get(line.parent_line_id)?.modifiers.push(line);
-  }
-  return items;
+  return live
+    .filter((line) => line.parent_line_id === null)
+    .map((line) => ({
+      line,
+      modifiers: (under.get(line.id) ?? []).flatMap((m) => [m, ...(under.get(m.id) ?? [])]),
+    }));
 }
 
-/** An item line's amount with its modifiers (modifiers are per unit of the item). */
+/** A modifier's own choice (the spice level of the curry): it sits under a modifier line
+ *  rather than under the item. */
+export function isNestedChoice(item: PlacedItem, modifier: OrderLineOut): boolean {
+  return modifier.parent_line_id !== item.line.id;
+}
+
+/** An item line's amount with its modifiers. A modifier is per unit of the item; a
+ *  modifier's own choice is per unit of that modifier. */
 export function placedItemCents(item: PlacedItem): number {
-  const each = item.modifiers.reduce((sum, m) => sum + m.unit_price_cents * m.quantity, 0);
+  const quantityOf = new Map(item.modifiers.map((m) => [m.id, m.quantity]));
+  const each = item.modifiers.reduce((sum, m) => {
+    const perItem = isNestedChoice(item, m) ? (quantityOf.get(m.parent_line_id ?? "") ?? 1) : 1;
+    return sum + m.unit_price_cents * m.quantity * perItem;
+  }, 0);
   return (item.line.unit_price_cents + each) * item.line.quantity;
 }
 

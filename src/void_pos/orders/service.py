@@ -17,6 +17,7 @@ from ..errors import Conflict, InvalidRequest, NotFound
 from ..events import EventType, OrderPlaced
 from ..events.payloads import MAX_ORDER_LINES, AdjustmentIn, OrderLineIn
 from ..events.types import OPEN, PAID, REFUNDED, SENT, VOIDED
+from ..linetree import subtree_ids
 from ..models import Device, Order, OrderLine, Payment, Staff
 from ..printing import Printer, Rasterizer, print_order
 from ..totals import order_math
@@ -287,10 +288,11 @@ def remove_lines(
     printer: Printer | None,
     rasterizer: Rasterizer | None = None,
 ) -> OrderOutcome:
-    """Take items (with their modifiers) off an open order: ``order.lines_removed``. An
-    item the kitchen has needs a manager's approval and prints a CANCEL ticket first, so a
-    printer that's down records nothing. To change a quantity, take the item off and add
-    it again. The order can't go below what's already been paid."""
+    """Take items off an open order, each with everything under it (its modifiers and
+    their sub-modifiers): ``order.lines_removed``. An item the kitchen has needs a
+    manager's approval and prints a CANCEL ticket first, so a printer that's down records
+    nothing. To change a quantity or a choice, take the item off and add it again. The
+    order can't go below what's already been paid."""
     order = get_order(session, order_id, location_id=device.location_id, for_update=True)
     if find_replay(
         session, command, device=device, event_type=EventType.ORDER_LINES_REMOVED, order_id=order_id
@@ -304,15 +306,15 @@ def remove_lines(
         raise InvalidRequest(
             "those aren't items on this order", code="unknown_line", line_ids=unknown
         )
-    gone = set(line_ids)
-    left = [x for x in lines if x.id not in gone and x.parent_line_id not in gone]
+    gone = subtree_ids(lines, line_ids)
+    left = [x for x in lines if x.id not in gone]
     if order_math(left, active_adjustments(session, order_id)).total_cents < captured_cents(
         session, order_id
     ):
         raise Conflict(
             "that would take the order below what's already been paid", code="below_paid"
         )
-    sent = [x.id for x in lines if x.sent_at and (x.id in gone or x.parent_line_id in gone)]
+    sent = [x.id for x in lines if x.sent_at and x.id in gone]
     manager = approver() if sent else None
     ensure_seq_free(session, device, command)
     if sent and printer is not None:

@@ -20,7 +20,7 @@ import type {
   RemoveLinesRequest,
   SyncEvent,
 } from "../lib/types";
-import { capturedCents, isUnsettledState, withMoney } from "./projection";
+import { capturedCents, isUnsettledState, subtreeIds, withMoney } from "./projection";
 import { orderMath } from "./totals";
 
 export interface TillIdentity {
@@ -197,15 +197,11 @@ export function removeLinesEvent(till: TillIdentity, order: OrderResponse, body:
     }
     if (line.sent) throw needsServer("Taking off an item the kitchen has");
   }
-  const gone = new Set(body.line_ids);
+  // Each item goes with everything under it: its modifiers and their own choices.
+  const gone = subtreeIds(order.lines.filter((l) => !l.removed), body.line_ids);
   belowPaid(
     order,
-    withMoney({
-      ...order,
-      lines: order.lines.map((l) =>
-        gone.has(l.id) || (l.parent_line_id !== null && gone.has(l.parent_line_id)) ? { ...l, removed: true } : l,
-      ),
-    }),
+    withMoney({ ...order, lines: order.lines.map((l) => (gone.has(l.id) ? { ...l, removed: true } : l)) }),
   );
   return event(
     till,

@@ -10,7 +10,7 @@ is recorded in the menu's change history and the latest one can be reverted (see
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, time
 from typing import Any
 
@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from ..clock import local_time
 from ..errors import InvalidRequest, NotFound, VoidPosError
 from ..models import Location, MenuItem, MenuItemModifierGroup, Modifier, ModifierGroup
+from ..models.catalog import ModifierModifierGroup
 from .availability import check_window, in_window
 from .history import (
     GROUP_FIELDS,
@@ -34,6 +35,7 @@ from .history import (
     record,
     remove_item_row,
 )
+from .nesting import check_nesting
 
 
 def create_item(
@@ -319,6 +321,54 @@ def attach_modifier_group(session: Session, *, menu_item_id: str, modifier_group
         )
 
 
+def attach_group_to_modifier(session: Session, *, modifier_id: str, modifier_group_id: str) -> None:
+    """Offer a group's choices under a modifier (Butter Chicken opens "Spice level"). The
+    same group can sit under several modifiers and on items too; ``nesting`` keeps it to
+    one level and free of loops. Attaching twice changes nothing."""
+    modifier = get_modifier(session, modifier_id)
+    own = get_modifier_group(session, modifier.group_id)
+    group = session.get(ModifierGroup, modifier_group_id)
+    if group is None:
+        raise NotFound("modifier group not found")
+    if group.location_id != own.location_id:
+        raise InvalidRequest(
+            "the modifier group belongs to another location", code="location_mismatch"
+        )
+    if session.get(ModifierModifierGroup, (modifier_id, modifier_group_id)) is not None:
+        return
+    check_nesting(session, modifier, group)
+    session.add(ModifierModifierGroup(modifier_id=modifier_id, modifier_group_id=modifier_group_id))
+    session.flush()
+    record(
+        session,
+        location_id=own.location_id,
+        entity="modifier",
+        entity_id=modifier.id,
+        action="attach",
+        after={"modifier_group_id": modifier_group_id},
+    )
+
+
+def detach_group_from_modifier(
+    session: Session, *, modifier_id: str, modifier_group_id: str
+) -> None:
+    """Stop offering a group under a modifier. Orders already taken keep their lines."""
+    modifier = get_modifier(session, modifier_id)
+    link = session.get(ModifierModifierGroup, (modifier_id, modifier_group_id))
+    if link is None:
+        raise NotFound("that group isn't offered under this modifier")
+    session.delete(link)
+    session.flush()
+    record(
+        session,
+        location_id=get_modifier_group(session, modifier.group_id).location_id,
+        entity="modifier",
+        entity_id=modifier.id,
+        action="detach",
+        before={"modifier_group_id": modifier_group_id},
+    )
+
+
 # --- the till's menu ----------------------------------------------------------------
 
 
@@ -342,12 +392,15 @@ class TillMenu:
     local_time: time
     items: list[TillItem]
     groups: list[TillGroup]
+    # Modifier id -> the groups it opens once chosen (nested modifiers), by group name.
+    opened_groups: dict[str, list[str]] = field(default_factory=dict)
 
 
 def till_menu(session: Session, location_id: str, at: datetime | None = None) -> TillMenu:
     """Everything a till needs to ring up an order: live items with the modifier groups
     that apply to each, every group with its modifiers (in the order they were added),
-    and whether each item and group can be sold now in the location's local time."""
+    the groups each modifier opens once chosen, and whether each item and group can be
+    sold now in the location's local time."""
     location = session.get(Location, location_id)
     if location is None:
         raise NotFound("location not found")
@@ -370,6 +423,14 @@ def till_menu(session: Session, location_id: str, at: datetime | None = None) ->
         .order_by(Modifier.id)
     ):
         modifiers.setdefault(modifier.group_id, []).append(modifier)
+    opened: dict[str, list[str]] = {}
+    for modifier_id, group_id in session.execute(
+        select(ModifierModifierGroup.modifier_id, ModifierModifierGroup.modifier_group_id)
+        .join(ModifierGroup, ModifierGroup.id == ModifierModifierGroup.modifier_group_id)
+        .where(ModifierGroup.location_id == location_id)
+        .order_by(ModifierGroup.name, ModifierGroup.id)
+    ):
+        opened.setdefault(modifier_id, []).append(group_id)
     return TillMenu(
         location=location,
         local_time=now,
@@ -390,4 +451,5 @@ def till_menu(session: Session, location_id: str, at: datetime | None = None) ->
             )
             for group in groups
         ],
+        opened_groups=opened,
     )

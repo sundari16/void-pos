@@ -2,7 +2,9 @@
 
 A modifier's quantity is per unit of its item: two naan with one "extra butter" each is
 an item line of quantity 2 and a modifier line of quantity 1, and the butter is charged
-twice. So a modifier line's extended quantity is its own quantity times its item's.
+twice. So a modifier line's extended quantity is its own quantity times its item's. The
+same rule runs one level further down: a sub-modifier's quantity is per unit of its
+modifier, so its extended quantity is its own times its modifier's times the item's.
 """
 
 from __future__ import annotations
@@ -31,15 +33,24 @@ class TaxedLine(Line, Protocol):
 
 
 def extended_quantities(lines: Iterable[Line]) -> dict[str, int]:
-    """Each line's quantity for the whole order: an item's own, a modifier's times its item's."""
+    """Each line's quantity for the whole order: an item's own, a modifier's times its
+    item's, a sub-modifier's times its modifier's times the item's. A line whose parent
+    isn't among ``lines`` counts as its own quantity."""
     lines = list(lines)
-    item_qty = {line.id: line.quantity for line in lines if line.parent_line_id is None}
-    return {
-        line.id: line.quantity
-        if line.parent_line_id is None
-        else line.quantity * item_qty.get(line.parent_line_id, 1)
-        for line in lines
-    }
+    by_id = {line.id: line for line in lines}
+    extended: dict[str, int] = {}
+    for line in lines:
+        quantity = line.quantity
+        seen = {line.id}
+        parent = by_id.get(line.parent_line_id) if line.parent_line_id is not None else None
+        while parent is not None and parent.id not in seen:
+            seen.add(parent.id)
+            quantity *= parent.quantity
+            parent = (
+                by_id.get(parent.parent_line_id) if parent.parent_line_id is not None else None
+            )
+        extended[line.id] = quantity
+    return extended
 
 
 def total_cents(lines: Iterable[Line]) -> int:

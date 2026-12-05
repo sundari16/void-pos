@@ -10,6 +10,9 @@ happened at the counter, so the sync path records it as it was rung up.
 - Each group that applies to an item gets between ``min_select`` and ``max_select``
   choices on that item line, counting each modifier line's quantity
   (``modifier_selection``, 422). A group outside its window has no minimum.
+- A modifier can open groups of its own (Thali -> Butter Chicken -> "Spice level"). A
+  sub-modifier line, one whose parent is a modifier line, follows the same three rules
+  against the groups its parent modifier opens, counted per modifier line.
 
 Lines without a menu reference (an open item, a free-text note) are left alone.
 """
@@ -28,6 +31,7 @@ from ..events.payloads import OrderLineIn
 from ..menu.availability import in_window
 from ..menu.schedule import load_hours
 from ..models import Location, MenuItem, MenuItemModifierGroup, Modifier, ModifierGroup
+from ..models.catalog import ModifierModifierGroup
 
 
 def check_order_lines(
@@ -82,7 +86,18 @@ def check_order_lines(
     modifiers = {
         m.id: m for m in session.scalars(select(Modifier).where(Modifier.id.in_(modifier_ids)))
     }
-    group_ids = set().union(*groups_of.values()) | {m.group_id for m in modifiers.values()}
+    # The groups each chosen modifier opens: what its own lines may hold underneath.
+    opened_by: dict[str, set[str]] = defaultdict(set)
+    for modifier_id, group_id in session.execute(
+        select(ModifierModifierGroup.modifier_id, ModifierModifierGroup.modifier_group_id).where(
+            ModifierModifierGroup.modifier_id.in_(modifier_ids)
+        )
+    ):
+        opened_by[modifier_id].add(group_id)
+    group_ids = (
+        set().union(*groups_of.values(), *opened_by.values())
+        | {m.group_id for m in modifiers.values()}
+    )
     groups = {
         g.id: g
         for g in session.scalars(
@@ -92,18 +107,21 @@ def check_order_lines(
         )
     }
 
-    chosen: dict[tuple[str, str], int] = defaultdict(int)  # (item line, group) -> count
+    lines_by_id = {line.id: line for line in lines}
+    chosen: dict[tuple[str, str], int] = defaultdict(int)  # (parent line, group) -> count
     for line in lines:
         if line.parent_line_id is None or line.modifier_id is None:
             continue
-        parent = items_by_line[line.parent_line_id]
+        parent = lines_by_id[line.parent_line_id]
         modifier = modifiers.get(line.modifier_id)
         group = groups.get(modifier.group_id) if modifier is not None else None
-        if (
-            group is None
-            or parent.menu_item_id is None
-            or group.id not in groups_of[parent.menu_item_id]
-        ):
+        allowed: set[str] = set()
+        if parent.parent_line_id is None:  # under an item: one of the item's groups
+            if parent.menu_item_id is not None:
+                allowed = groups_of[parent.menu_item_id]
+        elif parent.modifier_id is not None:  # under a modifier: a group it opens
+            allowed = opened_by.get(parent.modifier_id, set())
+        if group is None or group.id not in allowed:
             raise InvalidRequest(
                 f"{line.name_snapshot} isn't a choice for {parent.name_snapshot}",
                 code="modifier_not_allowed",
@@ -119,10 +137,21 @@ def check_order_lines(
             )
         chosen[parent.id, group.id] += line.quantity
 
-    for line in items_by_line.values():
-        if line.menu_item_id is None:
-            continue
-        for group_id in sorted(groups_of[line.menu_item_id]):
+    # Every line that offers choices, with the groups it offers: items first, then the
+    # modifiers (straight under an item) that open groups of their own.
+    offering = [
+        (line, groups_of[line.menu_item_id])
+        for line in items_by_line.values()
+        if line.menu_item_id is not None
+    ] + [
+        (line, opened_by[line.modifier_id])
+        for line in lines
+        if line.parent_line_id in items_by_line
+        and line.modifier_id is not None
+        and line.modifier_id in opened_by
+    ]
+    for line, offered in offering:
+        for group_id in sorted(offered):
             group = groups.get(group_id)
             if group is None:
                 continue

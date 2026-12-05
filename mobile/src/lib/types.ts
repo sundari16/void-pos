@@ -26,6 +26,11 @@ export interface Modifier {
   name: string;
   kitchen_name: string | null;
   price_delta_cents: number;
+  /** Nested modifiers: the groups this modifier opens once it is chosen (Butter Chicken
+   *  opens "Spice level"). */
+  modifier_group_ids?: string[];
+  /** Those groups in full, filled in by groupsFor() when the modifier opens any. */
+  groups?: ModifierGroup[];
 }
 
 export interface ModifierGroup {
@@ -49,7 +54,8 @@ export interface TillMenu {
   modifier_groups: ModifierGroup[];
 }
 
-/** One order line. A modifier is a child line pointing at its item via parent_line_id. */
+/** One order line. A modifier is a child line pointing at its item via parent_line_id;
+ *  a modifier's own choice (a sub-modifier) points at that modifier's line. */
 export interface LineIn {
   id: string;
   parent_line_id?: string | null;
@@ -225,7 +231,8 @@ export interface KitchenLine {
   quantity: number;
   seat_number: number | null;
   course_number: number | null;
-  modifiers: { name: string; quantity: number }[];
+  /** A modifier's own choices follow it with depth 2; a plain modifier has no depth. */
+  modifiers: { name: string; quantity: number; depth?: number }[];
 }
 
 /** An order's lines waiting in the kitchen, as the kitchen screen shows them. */
@@ -271,7 +278,14 @@ export interface ReceiptOut {
   table_label: string | null;
   ordered_at: string;
   printed_at: string;
-  lines: { quantity: number; name: string; amount_cents: number; is_modifier: boolean }[];
+  /** depth 2 marks a modifier's own choice (a sub-modifier); otherwise it is left out. */
+  lines: {
+    quantity: number;
+    name: string;
+    amount_cents: number;
+    is_modifier: boolean;
+    depth?: number;
+  }[];
   total_cents: number;
   gst_cents: number;
   payments: { label: string; amount_cents: number; reference: string | null }[];

@@ -58,6 +58,7 @@ from ..models import (
     Timesheet,
     XeroConnection,
 )
+from ..models.catalog import ModifierModifierGroup
 from ..models.menu_schedule import MenuCategorySchedule
 from ..models.rostering import ClockEntryChange, PayRules, PublicHoliday, StaffPayRate
 
@@ -98,6 +99,7 @@ EXPORTED_TABLES: dict[str, str] = {
     "public_holiday": "pay.public_holidays",
     "staff_pay_rate": "pay.staff_rates",
     "menu_category_schedule": "menu.category_hours",
+    "modifier_modifier_group": "menu.modifier_modifier_groups",
     "event": "events",
 }
 
@@ -157,6 +159,16 @@ def export_location(
     modifiers = (
         session.scalars(select(Modifier).where(Modifier.group_id.in_(group_ids))).all()
         if group_ids
+        else []
+    )
+    modifier_ids = [m.id for m in modifiers]
+    nested = (
+        session.execute(
+            select(ModifierModifierGroup.modifier_id, ModifierModifierGroup.modifier_group_id)
+            .where(ModifierModifierGroup.modifier_id.in_(modifier_ids))
+            .order_by(ModifierModifierGroup.modifier_id, ModifierModifierGroup.modifier_group_id)
+        ).all()
+        if modifier_ids
         else []
     )
     orders = session.scalars(select(Order).where(Order.location_id == location_id)).all()
@@ -275,6 +287,11 @@ def export_location(
             "modifiers": [_modifier(m) for m in modifiers],
             "item_modifier_groups": [_dump(link) for link in group_links],
             "category_hours": [_dump(r) for r in category_hours],
+            # Nested modifiers: the groups a modifier opens once it is chosen.
+            "modifier_modifier_groups": [
+                {"modifier_id": modifier_id, "modifier_group_id": group_id}
+                for modifier_id, group_id in nested
+            ],
         },
         "customers": [
             {**_customer(c), "loyalty_balance": balances.get(c.id, 0)} for c in customers

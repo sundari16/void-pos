@@ -12,6 +12,7 @@ from .marketing_routes import public_router as unsubscribe_router
 from .marketing_routes import router as marketing_router
 from .menu_bulk_routes import router as menu_bulk_router
 from .menu_routes import router as menu_router
+from .nested_modifier_routes import router as nested_modifier_router
 from .online_routes import router as online_router
 from .report_routes import router as report_router
 from .rostering_routes import router as rostering_router
@@ -29,6 +30,7 @@ __all__ = [
     "marketing_router",
     "menu_bulk_router",
     "menu_router",
+    "nested_modifier_router",
     "online_router",
     "report_router",
     "rostering_router",
