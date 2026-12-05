@@ -12,6 +12,7 @@ from .marketing_routes import public_router as unsubscribe_router
 from .marketing_routes import router as marketing_router
 from .menu_routes import router as menu_router
 from .online_routes import router as online_router
+from .report_routes import router as report_router
 from .routes import router
 from .voice_routes import router as voice_router
 
@@ -25,6 +26,7 @@ __all__ = [
     "marketing_router",
     "menu_router",
     "online_router",
+    "report_router",
     "router",
     "unsubscribe_router",
     "voice_router",
