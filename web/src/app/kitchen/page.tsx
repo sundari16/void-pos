@@ -191,7 +191,7 @@ function Ticket({
 }) {
   const minutes = waitMinutes(ticket.sent_at, now);
   const level = urgency(minutes);
-  const source = sourceLabel(ticket.channel);
+  const source = ticket.delivery_app?.label ?? sourceLabel(ticket.channel);
 
   return (
     <li className={`flex flex-col rounded-2xl border-2 bg-surface p-4 ${BORDER[level]}`}>

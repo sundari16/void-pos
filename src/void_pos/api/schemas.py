@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -13,6 +14,7 @@ from pydantic import (
     model_validator,
 )
 
+from ..aggregators.manual import DeliveryApp, delivery_app_of
 from ..clock import as_aware
 from ..crm import CustomerSummary
 from ..dining import TableStatus
@@ -139,6 +141,14 @@ class RefundOut(BaseModel):
         )
 
 
+class DeliveryAppOut(BaseModel):
+    """The delivery platform an order came from and its order code (tablet fallback)."""
+
+    platform: str  # uber_eats | doordash | menulog
+    label: str
+    code: str
+
+
 class OrderSummary(BaseModel):
     """An order in a list: enough to find the table and see what's owing."""
 
@@ -156,10 +166,12 @@ class OrderSummary(BaseModel):
     tips_cents: int
     refunded_cents: int
     unsent_lines: int  # lines the kitchen hasn't had yet
+    delivery_app: DeliveryAppOut | None = None  # set once settled as paid by a platform
 
     @classmethod
     def of(cls, view: OrderView) -> OrderSummary:
         o = view.order
+        app = delivery_app_of(view.payments)
         return cls(
             id=o.id,
             order_number=o.order_number,
@@ -175,6 +187,7 @@ class OrderSummary(BaseModel):
             tips_cents=view.tips_cents,
             refunded_cents=view.refunded_cents,
             unsent_lines=view.unsent_lines,
+            delivery_app=DeliveryAppOut(**asdict(app)) if app else None,
         )
 
 
@@ -291,12 +304,13 @@ class KitchenTicketOut(BaseModel):
     fulfillment: str
     table_label: str | None
     customer_note: str | None
+    delivery_app: DeliveryAppOut | None = None
     sent_at: datetime  # when the longest-waiting line reached the kitchen
     added: bool  # more items for an order the kitchen already finished part of
     lines: list[KitchenLineOut]
 
     @classmethod
-    def of(cls, ticket: KitchenTicket) -> KitchenTicketOut:
+    def of(cls, ticket: KitchenTicket, app: DeliveryApp | None = None) -> KitchenTicketOut:
         o = ticket.order
         waiting = {line.id for line in ticket.lines}
         modifiers: dict[str, list[KitchenModifierOut]] = {}
@@ -313,6 +327,7 @@ class KitchenTicketOut(BaseModel):
             fulfillment=o.fulfillment,
             table_label=o.table_label,
             customer_note=o.customer_note,
+            delivery_app=DeliveryAppOut(**asdict(app)) if app else None,
             sent_at=as_aware(ticket.sent_at),
             added=ticket.added,
             lines=[
@@ -368,7 +383,8 @@ class StripeConfigOut(BaseModel):
 
 class PayRequest(CommandIn):
     payment_id: Ulid
-    method: Literal["cash", "external", "stripe"] = "cash"
+    method: Literal["cash", "external", "stripe", "delivery_app"] = "cash"
+    platform: Literal["uber_eats", "doordash", "menulog"] | None = None  # delivery_app only
     stripe_payment_intent_id: str | None = Field(default=None, max_length=100)
     external_ref: str | None = Field(default=None, min_length=1, max_length=200)
     amount_cents: int | None = Field(default=None, ge=0)  # default: all that is owing
@@ -379,6 +395,8 @@ class PayRequest(CommandIn):
     def _external_needs_ref(self) -> PayRequest:
         if self.method == "external" and not self.external_ref:
             raise ValueError("external_ref is required for method 'external'")
+        if self.method == "delivery_app" and not (self.platform and self.external_ref):
+            raise ValueError("platform and external_ref (the order code) are required")
         if self.method == "stripe" and not self.stripe_payment_intent_id:
             raise ValueError("stripe_payment_intent_id is required for method 'stripe'")
         return self

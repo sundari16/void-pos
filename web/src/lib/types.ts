@@ -81,6 +81,8 @@ export interface PlaceOrderRequest extends CommandIn {
   customer_id?: string | null;
   business_date?: string | null;
   table_label?: string | null;
+  /** A delivery-app order: the customer's name, shown to the kitchen. */
+  customer_note?: string | null;
   lines: LineIn[];
 }
 
@@ -140,6 +142,13 @@ export interface RefundOut {
   external_ref: string | null;
 }
 
+/** The delivery platform an order was settled under, and the platform's order code. */
+export interface DeliveryApp {
+  platform: "uber_eats" | "doordash" | "menulog";
+  label: string;
+  code: string;
+}
+
 /** An order in a list (GET /locations/{id}/orders). */
 export interface OrderSummary {
   id: string;
@@ -157,6 +166,8 @@ export interface OrderSummary {
   tips_cents: number;
   refunded_cents: number;
   unsent_lines: number;
+  /** Set once the order is settled as paid by a delivery platform. */
+  delivery_app?: DeliveryApp | null;
 }
 
 /** A table in the venue's layout. Its id is what the table's QR code carries. */
@@ -236,6 +247,7 @@ export interface KitchenTicket {
   fulfillment: string;
   table_label: string | null;
   customer_note: string | null;
+  delivery_app?: DeliveryApp | null;
   /** When the longest-waiting line reached the kitchen. */
   sent_at: string;
   /** More items for an order the kitchen already finished part of. */
@@ -303,7 +315,9 @@ export interface StripeConfigOut {
 
 export interface PayRequest extends CommandIn {
   payment_id: string;
-  method: "cash" | "external" | "stripe";
+  method: "cash" | "external" | "stripe" | "delivery_app";
+  /** For method delivery_app: the platform that took the payment; external_ref is its order code. */
+  platform?: DeliveryApp["platform"] | null;
   /** For a card taken through Stripe: the payment intent it went through on. */
   stripe_payment_intent_id?: string | null;
   external_ref?: string | null;

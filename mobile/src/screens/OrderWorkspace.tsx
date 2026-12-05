@@ -133,7 +133,8 @@ export function OrderWorkspace() {
       add: pendingAdd.current !== null,
       kitchen: pendingKitchen.current !== null,
       void: pendingVoid.current !== null,
-      payMethod: pendingPay.current?.method ?? null,
+      payMethod:
+        pendingPay.current?.method === "delivery_app" ? null : (pendingPay.current?.method ?? null),
       placeNumber: pendingPlace.current?.order_number ?? null,
     });
   }

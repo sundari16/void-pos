@@ -168,8 +168,11 @@ export function payEvent(till: TillIdentity, order: OrderResponse, body: PayRequ
       order_id: order.id,
       payment: {
         id: body.payment_id,
-        provider: body.method,
-        external_ref: body.method === "external" ? (body.external_ref ?? null) : null,
+        provider: body.method === "delivery_app" ? (body.platform ?? "delivery_app") : body.method,
+        external_ref:
+          body.method === "external" || body.method === "delivery_app"
+            ? (body.external_ref ?? null)
+            : null,
         amount_cents: amount,
         tip_cents: body.tip_cents ?? 0,
         currency: body.currency ?? "AUD",
