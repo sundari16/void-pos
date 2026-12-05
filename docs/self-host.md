@@ -11,6 +11,19 @@ browser. Nothing leaves the building; the internet is optional.
                                                   backup ──pg_dump nightly──┘ → ./backups
 ```
 
+## Guides for each area
+
+This page covers installing and running the system. Each area has its own guide, written
+for the venue owner:
+
+- [Rosters, the time clock and timesheets](rosters-and-timesheets.md)
+- [Choices inside choices (nested modifiers)](nested-modifiers.md)
+- [Changing many menu items at once, and selling hours for a category](menu-bulk.md)
+- [Texts and emails to customers](marketing.md)
+- [Reports and the full export](reports.md)
+- [Facebook and Instagram posts](social.md)
+- [Delivery-app orders typed into the till](delivery-app-orders.md)
+
 ## Requirements
 
 - A machine that stays on during service (a small PC or NUC is plenty), on the same network
