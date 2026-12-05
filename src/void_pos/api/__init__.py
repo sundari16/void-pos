@@ -13,6 +13,7 @@ from .marketing_routes import router as marketing_router
 from .menu_routes import router as menu_router
 from .online_routes import router as online_router
 from .report_routes import router as report_router
+from .rostering_routes import router as rostering_router
 from .routes import router
 from .social_routes import router as social_router
 from .voice_routes import router as voice_router
@@ -28,6 +29,7 @@ __all__ = [
     "menu_router",
     "online_router",
     "report_router",
+    "rostering_router",
     "router",
     "social_router",
     "unsubscribe_router",
