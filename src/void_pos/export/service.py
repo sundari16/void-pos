@@ -29,6 +29,8 @@ from ..errors import NotFound
 from ..models import (
     AggregatorOrder,
     Base,
+    Campaign,
+    CampaignDelivery,
     ClockEntry,
     Customer,
     Delivery,
@@ -51,6 +53,7 @@ from ..models import (
     Payment,
     Refund,
     RosteredShift,
+    SocialPostRecord,
     Staff,
     Timesheet,
     XeroConnection,
@@ -85,6 +88,9 @@ EXPORTED_TABLES: dict[str, str] = {
     "xero_connection": "accounting",
     "feature_request": "request_board.requests",
     "feature_request_vote": "request_board.votes",
+    "campaign": "marketing.campaigns",
+    "campaign_delivery": "marketing.deliveries",
+    "social_post": "social_posts",
     "event": "events",
 }
 
@@ -184,6 +190,14 @@ def export_location(
     app_orders = _all(session, AggregatorOrder, AggregatorOrder.location_id == location_id)
     tills = _all(session, Device, Device.location_id == location_id)
     xero = _all(session, XeroConnection, XeroConnection.location_id == location_id)
+    campaigns = _all(session, Campaign, Campaign.location_id == location_id)
+    campaign_ids = [c.id for c in campaigns]
+    campaign_deliveries = (
+        _all(session, CampaignDelivery, CampaignDelivery.campaign_id.in_(campaign_ids))
+        if campaign_ids
+        else []
+    )
+    social_posts = _all(session, SocialPostRecord, SocialPostRecord.location_id == location_id)
     requests = _all(session, FeatureRequest)
     votes = _all(session, FeatureRequestVote)
     events = (
@@ -274,6 +288,12 @@ def export_location(
             "requests": [_dump(r) for r in requests],
             "votes": [_dump(r) for r in votes],
         },
+        # Campaigns sent from the Marketing page, with who each one went to.
+        "marketing": {
+            "campaigns": [_dump(r) for r in campaigns],
+            "deliveries": [_dump(r) for r in campaign_deliveries],
+        },
+        "social_posts": [_dump(r) for r in social_posts],
         "events": [_dump(e) for e in events],
     }
 
