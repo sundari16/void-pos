@@ -10,6 +10,7 @@ from .device_routes import router as device_router
 from .errors import install_error_handlers
 from .menu_routes import router as menu_router
 from .online_routes import router as online_router
+from .rostering_routes import router as rostering_router
 from .routes import router
 from .voice_routes import router as voice_router
 
@@ -22,6 +23,7 @@ __all__ = [
     "install_error_handlers",
     "menu_router",
     "online_router",
+    "rostering_router",
     "router",
     "voice_router",
 ]

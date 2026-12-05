@@ -26,6 +26,8 @@ from ..clock import as_aware, local_date, utcnow
 from ..errors import Conflict, Forbidden, InvalidRequest, NotFound
 from ..models import ClockEntry, Location, RosteredShift, Staff, Timesheet
 from ..staff import approving_manager
+from .pay import WorkSpan
+from .paysetup import PayContext, load_pay_context
 
 SHIFT_SOURCES = ("manual", "deputy")
 
@@ -135,8 +137,14 @@ def clock_in(
     staff_id: str,
     at: datetime | None = None,
     shift_id: str | None = None,
+    entry_id: str | None = None,
+    source: str = "manual",
 ) -> ClockEntry:
-    """Start a clock entry. Refuses a second one while the first is still open."""
+    """Start a clock entry. Refuses a second one while the first is still open.
+
+    A till passes the id it minted for the punch as ``entry_id``, so its retry finds this
+    entry; ``source`` says where the entry came from (``manual``, ``till``, ``backoffice``).
+    """
     location = _location(session, location_id)
     _staff_at(session, location_id, staff_id)
     if _open_entry(session, location_id, staff_id) is not None:
@@ -152,7 +160,10 @@ def clock_in(
         clock_in_at=when,
         business_date=local_date(location.timezone, when),
         shift_id=shift_id,
+        source=source,
     )
+    if entry_id is not None:
+        entry.id = entry_id
     session.add(entry)
     session.flush()
     return entry
@@ -165,8 +176,10 @@ def clock_out(
     staff_id: str,
     at: datetime | None = None,
     break_minutes: int = 0,
+    punch_id: str | None = None,
 ) -> ClockEntry:
-    """Close the open clock entry, recording any unpaid break."""
+    """Close the open clock entry, recording any unpaid break (and the till's punch id,
+    when a till did it, so its retry is recognised)."""
     _staff_at(session, location_id, staff_id)
     entry = _open_entry(session, location_id, staff_id)
     if entry is None:
@@ -180,6 +193,7 @@ def clock_out(
         raise InvalidRequest("the break is longer than the shift", code="invalid_break")
     entry.clock_out_at = when
     entry.break_minutes = break_minutes
+    entry.clock_out_punch_id = punch_id
     session.flush()
     return entry
 
@@ -210,12 +224,19 @@ def get_timesheet(session: Session, timesheet_id: str) -> Timesheet:
 
 
 def build_timesheet(
-    session: Session, *, location_id: str, staff_id: str, business_date: date
+    session: Session,
+    *,
+    location_id: str,
+    staff_id: str,
+    business_date: date,
+    pay: PayContext | None = None,
 ) -> Timesheet:
     """Build (or rebuild, while still a draft) one staff member's timesheet for a day.
 
     Scheduled minutes come from the roster; worked minutes and breaks from the closed clock
-    entries. An approved timesheet is frozen, so rebuilding one is refused.
+    entries. The paid time is also split by rate class and costed with the location's pay
+    rules (``pay``; read here when not passed in), as a snapshot on the sheet. An approved
+    timesheet is frozen, so rebuilding one is refused.
     """
     _staff_at(session, location_id, staff_id)
     scheduled = sum(
@@ -224,6 +245,7 @@ def build_timesheet(
     )
     worked = 0
     breaks = 0
+    spans: list[WorkSpan] = []
     for entry in list_clock_entries(
         session, location_id, business_date=business_date, staff_id=staff_id
     ):
@@ -231,6 +253,9 @@ def build_timesheet(
             continue  # still on; a draft counts only finished entries
         worked += _minutes(entry.clock_in_at, entry.clock_out_at)
         breaks += entry.break_minutes
+        spans.append(
+            WorkSpan(as_aware(entry.clock_in_at), as_aware(entry.clock_out_at), entry.break_minutes)
+        )
 
     sheet = session.scalars(
         select(Timesheet).where(
@@ -250,6 +275,11 @@ def build_timesheet(
     sheet.worked_minutes = worked
     sheet.break_minutes = breaks
     sheet.status = "draft"
+    pay = pay or load_pay_context(session, location_id)
+    lines, gross = pay.estimate(staff_id, spans)
+    sheet.hourly_rate_cents = pay.rates.get(staff_id)
+    sheet.estimated_gross_cents = gross
+    sheet.pay_breakdown = [line.as_dict() for line in lines]
     session.flush()
     return sheet
 
