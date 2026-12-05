@@ -14,6 +14,7 @@ from .api import (
     delivery_router,
     device_router,
     install_error_handlers,
+    menu_bulk_router,
     menu_router,
     online_router,
     router,
@@ -37,6 +38,7 @@ app.add_middleware(
 app.include_router(device_router)
 app.include_router(router)
 app.include_router(menu_router)
+app.include_router(menu_bulk_router)
 app.include_router(admin_router)
 app.include_router(board_router)
 app.include_router(online_router)
