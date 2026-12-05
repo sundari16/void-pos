@@ -15,6 +15,7 @@ from .order import Order, OrderAdjustment, OrderLine
 from .org import Device, DiningTable, Location, Org, Staff
 from .payment import Payment, Refund
 from .rostering import ClockEntry, RosteredShift, Timesheet
+from .social import SocialPostRecord
 
 __all__ = [
     "ACCEPTED",
@@ -43,6 +44,7 @@ __all__ = [
     "Payment",
     "Refund",
     "RosteredShift",
+    "SocialPostRecord",
     "Staff",
     "SyncCounter",
     "Timesheet",
