@@ -63,6 +63,11 @@ class Settings(BaseSettings):
     twilio_from_number: str | None = None
     sendgrid_api_key: SecretStr | None = None
     sendgrid_from_email: str | None = None
+    # The venue's public web address (e.g. https://orders.example.com.au). Unsubscribe links
+    # in campaign messages are built from it. Unset = links point at the shop's own network.
+    public_web_url: str | None = None
+    # Signs the unsubscribe links. Unset = derived from the admin token.
+    unsubscribe_secret: SecretStr | None = None
 
     # On-demand delivery dispatch: send a courier for an own-channel delivery order.
     # The open core ships the "mock" courier (fully testable, no network); "uber_direct"
@@ -99,6 +104,8 @@ class Settings(BaseSettings):
         "twilio_from_number",
         "sendgrid_api_key",
         "sendgrid_from_email",
+        "public_web_url",
+        "unsubscribe_secret",
         "aggregator_webhook_secret",
         "deputy_endpoint",
         "deputy_access_token",
