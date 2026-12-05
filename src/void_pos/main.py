@@ -19,6 +19,7 @@ from .api import (
     online_router,
     report_router,
     router,
+    social_router,
     unsubscribe_router,
     voice_router,
 )
@@ -49,6 +50,7 @@ app.include_router(delivery_router)
 app.include_router(voice_router)
 app.include_router(marketing_router)
 app.include_router(unsubscribe_router)
+app.include_router(social_router)
 
 
 @app.get("/health", tags=["health"])
