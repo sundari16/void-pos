@@ -23,6 +23,7 @@ for the venue owner:
 - [Reports and the full export](reports.md)
 - [Facebook and Instagram posts](social.md)
 - [Delivery-app orders typed into the till](delivery-app-orders.md)
+- [Kitchen stations: more than one kitchen printer](kitchen-stations.md)
 
 ## Requirements
 

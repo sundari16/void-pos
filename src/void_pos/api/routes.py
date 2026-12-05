@@ -200,7 +200,12 @@ def read_order(order_id: str, session: SessionDep, principal: PrincipalDep) -> O
     return _order_response(session, order, replayed=False)
 
 
-@router.post("/orders/{order_id}/send-to-kitchen", response_model=KitchenResponse, tags=["orders"])
+@router.post(
+    "/orders/{order_id}/send-to-kitchen",
+    response_model=KitchenResponse,
+    response_model_exclude_none=True,
+    tags=["orders"],
+)
 def send_to_kitchen_route(
     order_id: str,
     body: KitchenRequest,
@@ -220,6 +225,7 @@ def send_to_kitchen_route(
         ticket_bytes=outcome.ticket_bytes,
         lines_sent=outcome.lines_sent,
         replayed=outcome.replayed,
+        unprinted_stations=list(outcome.unprinted) or None,
     )
 
 
@@ -249,7 +255,12 @@ def ready_route(
     )
 
 
-@router.post("/orders/{order_id}/void", response_model=VoidResponse, tags=["orders"])
+@router.post(
+    "/orders/{order_id}/void",
+    response_model=VoidResponse,
+    response_model_exclude_none=True,
+    tags=["orders"],
+)
 def void_route(
     order_id: str,
     body: VoidRequest,
@@ -276,6 +287,7 @@ def void_route(
         state=outcome.order.state,
         printed=outcome.printed,
         replayed=outcome.replayed,
+        unprinted_stations=list(outcome.unprinted) or None,
     )
 
 
