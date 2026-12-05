@@ -24,6 +24,9 @@
     void-pos xero-push --location <id> --business-date 2026-11-15 [--dry-run]
     void-pos voice-order --location <id> --phone "+61400000000" \
         --item "Masala Dosa:2:Extra hot" --item "Mango Lassi"   (simulates an inbound call)
+    void-pos hub-key-issue --location <id> --name "Kitchen box"   (upstream: prints the key once)
+    void-pos hub-key-list --location <id>   (and hub-key-revoke --key <id>)
+    void-pos hub-pull | hub-push | hub-sync [--loop] | hub-status   (on the hub box; VOIDPOS_HUB_*)
     void-pos print-test
 
 Inside the Docker install, prefix with ``docker compose exec api``. The database must be
@@ -43,7 +46,7 @@ from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from .accounting import (
     XeroClient,
@@ -84,7 +87,17 @@ from .devices import (
     register_device,
     revoke_device,
 )
-from .errors import VoidPosError
+from .errors import InvalidRequest, VoidPosError
+from .hub import (
+    HubClient,
+    hub_loop,
+    hub_pull,
+    hub_push,
+    hub_status,
+    issue_hub_key,
+    list_hub_keys,
+    revoke_hub_key,
+)
 from .ids import new_ulid
 from .marketing import make_sender, send_campaign
 from .menu.importer import import_menu, parse_menu_csv
@@ -382,6 +395,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="the caller says no at the read-back; nothing is placed",
     )
+    hki = sub.add_parser("hub-key-issue", help="issue a key for a venue's hub box (shown once)")
+    hki.add_argument("--location", required=True)
+    hki.add_argument("--name", required=True, help="what to call this hub, e.g. 'Kitchen box'")
+    hkl = sub.add_parser("hub-key-list", help="list a venue's hub keys")
+    hkl.add_argument("--location", required=True)
+    hkr = sub.add_parser("hub-key-revoke", help="cut a hub off: its key stops working at once")
+    hkr.add_argument("--key", required=True, help="hub key id (from hub-key-list)")
+    sub.add_parser("hub-pull", help="hub box: refresh reference data and catch up with the upstream")
+    sub.add_parser("hub-push", help="hub box: send the events this hub took to the upstream")
+    hsync = sub.add_parser("hub-sync", help="hub box: pull then push, once or on a loop")
+    hsync.add_argument("--loop", action="store_true", help="keep going, backing off while offline")
+    sub.add_parser("hub-status", help="hub box: last pull and push, and events waiting")
     pt = sub.add_parser("print-test", help="send a test ticket to the kitchen printer")
     pt.add_argument("--host", help="defaults to VOIDPOS_KITCHEN_PRINTER_HOST")
     pt.add_argument("--port", type=int, help="defaults to VOIDPOS_KITCHEN_PRINTER_PORT (9100)")
@@ -804,6 +829,8 @@ def run(session: Session, args: argparse.Namespace, *, pairing_ttl: timedelta) -
         lines += [f"  ~ {label}" for label in pulled.updated]
         lines += [f"  ! {note}" for note in pulled.notes]
         return "\n".join(lines)
+    if args.command.startswith("hub-"):
+        return run_hub_command(session, args)
     raise AssertionError(args.command)
 
 
@@ -977,12 +1004,98 @@ def print_test(args: argparse.Namespace) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        output = print_test(args) if args.command == "print-test" else _with_database(args)
+        if args.command == "print-test":
+            output = print_test(args)
+        elif args.command == "hub-sync" and args.loop:
+            output = _hub_loop(args)
+        else:
+            output = _with_database(args)
     except VoidPosError as exc:
         print(f"error: {exc.message}", file=sys.stderr)
         return 1
     print(output)
     return 0
+
+
+def _hub_client() -> HubClient:
+    if settings.hub_upstream_url is None or settings.hub_key is None:
+        raise InvalidRequest(
+            "this server is not set up as a hub: set VOIDPOS_HUB_UPSTREAM_URL and VOIDPOS_HUB_KEY",
+            code="hub_not_configured",
+        )
+    return HubClient(settings.hub_upstream_url, settings.hub_key.get_secret_value())
+
+
+def run_hub_command(session: Session, args: argparse.Namespace) -> str:
+    if args.command == "hub-key-issue":
+        row, key = issue_hub_key(session, location_id=args.location, name=args.name)
+        return (
+            f"Hub key {row.id} for {args.name}. Copy it now, it is not shown again:\n  {key}\n"
+            "Set it on the hub box as VOIDPOS_HUB_KEY."
+        )
+    if args.command == "hub-key-list":
+        rows = [
+            f"{k.id}  {k.name}  {'revoked' if k.revoked_at else 'active'}"
+            f"  last used {k.last_used_at.isoformat() if k.last_used_at else 'never'}"
+            for k in list_hub_keys(session, args.location)
+        ]
+        return "\n".join(rows) or "No hub keys."
+    if args.command == "hub-key-revoke":
+        return f"Revoked hub key {revoke_hub_key(session, args.key).id}."
+    if args.command == "hub-status":
+        st = hub_status(session)
+        return "\n".join(f"{k}: {v if v is not None else '-'}" for k, v in st.items())
+    client = _hub_client()
+    if args.command in ("hub-pull", "hub-push"):
+        return run_hub_command_step(session, client, args.command)
+    if args.command == "hub-sync":
+        lines: list[str] = []
+        failure: VoidPosError | None = None
+        for step in (
+            lambda: run_hub_command_step(session, client, "hub-pull"),
+            lambda: run_hub_command_step(session, client, "hub-push"),
+        ):
+            try:
+                lines.append(step())
+            except VoidPosError as exc:
+                failure = failure or exc
+                lines.append(f"! {exc.message}")
+        if failure is not None:
+            print("\n".join(lines), file=sys.stderr)
+            raise failure
+        return "\n".join(lines)
+    raise AssertionError(args.command)
+
+
+def run_hub_command_step(session: Session, client: HubClient, which: str) -> str:
+    if which == "hub-pull":
+        pulled = hub_pull(session, client, history_days=settings.hub_event_history_days)
+        return (
+            f"Pulled: {'reference data refreshed' if pulled.bootstrapped else 'reference data unchanged'}"
+            f" ({pulled.rows_changed} row(s)), {pulled.events_applied} new event(s)."
+        )
+    pushed = hub_push(session, client)
+    return (
+        f"Pushed {pushed.sent} event(s): {pushed.applied} new, {pushed.duplicate} already "
+        f"there, {pushed.rejected} rejected."
+    )
+
+
+def _hub_loop(args: argparse.Namespace) -> str:
+    engine = create_engine(args.database_url or settings.database_url)
+    try:
+        hub_loop(
+            sessionmaker(bind=engine, expire_on_commit=False),
+            _hub_client(),
+            interval=settings.hub_sync_interval_seconds,
+            max_backoff=settings.hub_max_backoff_seconds,
+            history_days=settings.hub_event_history_days,
+        )
+    except KeyboardInterrupt:
+        return "Stopped."
+    finally:
+        engine.dispose()
+    return "Stopped."
 
 
 def _with_database(args: argparse.Namespace) -> str:

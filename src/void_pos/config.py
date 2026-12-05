@@ -91,6 +91,18 @@ class Settings(BaseSettings):
     deputy_endpoint: str | None = None
     deputy_access_token: SecretStr | None = None
 
+    # Hub mode (an always-on box on the venue's network replicating one venue from the
+    # upstream server; see docs/hub-mode.md). Unset = this server is not a hub. The key is
+    # issued by the upstream (``void-pos hub-key-issue``) and is a secret: it opens that one
+    # venue's data, PIN hashes included.
+    hub_upstream_url: str | None = None
+    hub_key: SecretStr | None = None
+    hub_sync_interval_seconds: int = Field(default=30, ge=5, le=3600)
+    hub_max_backoff_seconds: int = Field(default=300, ge=5, le=3600)
+    # How many days of the upstream's events a hub catches up with (open tabs and recent
+    # orders), so tills on the hub see each other's tables.
+    hub_event_history_days: int = Field(default=2, ge=0, le=60)
+
     # Xero daily-takings sync (optional). The venue's own Xero app, OAuth2 auth-code flow:
     # the client id/secret of a Xero app the venue owns, and the redirect URI registered on
     # it. Unset = off. See docs/self-host.md "Accounting (Xero)".
@@ -119,6 +131,8 @@ class Settings(BaseSettings):
         "aggregator_webhook_secret",
         "deputy_endpoint",
         "deputy_access_token",
+        "hub_upstream_url",
+        "hub_key",
         "xero_client_id",
         "xero_client_secret",
         mode="before",
@@ -164,6 +178,10 @@ class Settings(BaseSettings):
     @property
     def aggregator_enabled(self) -> bool:
         return self.aggregator_webhook_secret is not None
+
+    @property
+    def hub_enabled(self) -> bool:
+        return self.hub_upstream_url is not None and self.hub_key is not None
 
     @property
     def deputy_enabled(self) -> bool:

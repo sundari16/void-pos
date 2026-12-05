@@ -107,6 +107,9 @@ EXPORTED_TABLES: dict[str, str] = {
 # without a reason a venue owner would accept.
 EXCLUDED_TABLES: dict[str, str] = {
     "sync_counter": "bookkeeping for tills syncing with the server; rebuilt from the events",
+    "hub_key": "a secret: the hash of a key that lets a venue's hub box read its data",
+    "hub_state": "bookkeeping for a hub box replicating from the cloud; not venue data",
+    "hub_upstream_event": "bookkeeping for a hub box: which events came from the cloud",
 }
 
 # Columns that are never exported, by table: they would let someone sign in as the venue.
@@ -114,6 +117,7 @@ SECRET_COLUMNS: dict[str, tuple[str, ...]] = {
     "staff": ("pin_hash",),
     "device": ("token_hash", "pairing_code_hash"),
     "xero_connection": ("refresh_token",),
+    "hub_key": ("key_hash",),
 }
 
 

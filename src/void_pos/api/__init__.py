@@ -9,6 +9,7 @@ from .delivery_app_routes import router as delivery_app_router
 from .delivery_routes import router as delivery_router
 from .device_routes import router as device_router
 from .errors import install_error_handlers
+from .hub_routes import router as hub_router
 from .marketing_routes import public_router as unsubscribe_router
 from .marketing_routes import router as marketing_router
 from .menu_bulk_routes import router as menu_bulk_router
@@ -28,6 +29,7 @@ __all__ = [
     "delivery_app_router",
     "delivery_router",
     "device_router",
+    "hub_router",
     "install_error_handlers",
     "marketing_router",
     "menu_bulk_router",
