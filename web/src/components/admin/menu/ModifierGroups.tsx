@@ -15,6 +15,7 @@ import {
   type GroupForm,
   type ModifierForm,
 } from "@/lib/adminForms";
+import { groupsOpenedBy, modifiersOpening, nestableGroups } from "@/lib/adminMenu";
 import type { Modifier, ModifierGroup, TillMenu } from "@/lib/adminTypes";
 import { formatCents, formatDelta } from "@/lib/money";
 import {
@@ -49,7 +50,8 @@ export function ModifierGroups({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm text-muted">
-          Choices the till offers with an item, like spice level or extras.
+          Choices the till offers with an item, like spice level or extras. A modifier can ask
+          for more once it is chosen: Butter Chicken, then its spice level.
         </p>
         {!adding && (
           <button onClick={() => setAdding(true)} className={primaryButton}>
@@ -98,6 +100,11 @@ function GroupCard({
 }) {
   const [editing, setEditing] = useState(false);
   const items = menu.items.filter((i) => i.modifier_group_ids.includes(group.id));
+  const after = modifiersOpening(menu, group.id);
+  const where = [
+    items.length > 0 ? `On ${items.map((i) => i.name).join(", ")}` : null,
+    after.length > 0 ? `Asked after ${after.map((m) => m.name).join(", ")}` : null,
+  ].filter(Boolean);
   const hours = windowLabel(group.available_from, group.available_to);
 
   return (
@@ -123,9 +130,7 @@ function GroupCard({
               {hours && <Badge tone={group.available_now ? "neutral" : "warn"}>{hours}</Badge>}
             </h2>
             <p className="mt-0.5 text-sm text-muted">
-              {items.length === 0
-                ? "Not on any item yet."
-                : `On ${items.map((i) => i.name).join(", ")}`}
+              {where.length === 0 ? "Not on any item yet." : where.join(" · ")}
             </p>
           </div>
           <button onClick={() => setEditing(true)} className={smallButton}>
@@ -139,7 +144,7 @@ function GroupCard({
           <li className="px-3 py-2 text-sm text-muted">No modifiers in this group yet.</li>
         )}
         {group.modifiers.map((m) => (
-          <ModifierRow key={m.id} api={api} modifier={m} onChanged={onChanged} />
+          <ModifierRow key={m.id} api={api} modifier={m} menu={menu} onChanged={onChanged} />
         ))}
       </ul>
 
@@ -263,13 +268,18 @@ function GroupFields({
 function ModifierRow({
   api,
   modifier,
+  menu,
   onChanged,
 }: {
   api: AdminApi;
   modifier: Modifier;
+  menu: TillMenu;
   onChanged: Changed;
 }) {
   const [editing, setEditing] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const opened = groupsOpenedBy(menu, modifier);
+  const candidates = nestableGroups(menu, modifier);
   if (editing) {
     return (
       <li className="p-3">
@@ -288,20 +298,123 @@ function ModifierRow({
     );
   }
   return (
-    <li className="flex flex-wrap items-center gap-3 px-3 py-2">
-      <span className="min-w-[8rem] flex-1">
-        {modifier.name}
-        {modifier.kitchen_name && (
-          <span className="ml-2 text-sm text-muted">Kitchen: {modifier.kitchen_name}</span>
+    <li className="px-3 py-2">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="min-w-[8rem] flex-1">
+          {modifier.name}
+          {modifier.kitchen_name && (
+            <span className="ml-2 text-sm text-muted">Kitchen: {modifier.kitchen_name}</span>
+          )}
+        </span>
+        <span className="tabular-nums text-muted">
+          {formatDelta(modifier.price_delta_cents) || `${formatCents(0)}`}
+        </span>
+        {opened.length === 0 && candidates.length > 0 && !asking && (
+          <button
+            onClick={() => setAsking(true)}
+            aria-label={`Ask for more after ${modifier.name}`}
+            className={smallButton}
+          >
+            Then ask…
+          </button>
         )}
-      </span>
-      <span className="tabular-nums text-muted">
-        {formatDelta(modifier.price_delta_cents) || `${formatCents(0)}`}
-      </span>
-      <button onClick={() => setEditing(true)} className={smallButton}>
-        Edit
-      </button>
+        <button onClick={() => setEditing(true)} className={smallButton}>
+          Edit
+        </button>
+      </div>
+      {(opened.length > 0 || asking) && (
+        <ThenAsk
+          api={api}
+          modifier={modifier}
+          opened={opened}
+          candidates={candidates}
+          onChanged={onChanged}
+        />
+      )}
     </li>
+  );
+}
+
+/** Nested modifiers: the groups the till asks for once this modifier is chosen. */
+function ThenAsk({
+  api,
+  modifier,
+  opened,
+  candidates,
+  onChanged,
+}: {
+  api: AdminApi;
+  modifier: Modifier;
+  opened: ModifierGroup[];
+  candidates: ModifierGroup[];
+  onChanged: Changed;
+}) {
+  const [pick, setPick] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const selectId = `then-ask-${modifier.id}`;
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+      setPick("");
+      await onChanged();
+    } catch (err) {
+      setError(errorDetail(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+      <label htmlFor={selectId} className="text-muted">
+        Then ask
+      </label>
+      {opened.map((g) => (
+        <span
+          key={g.id}
+          className="inline-flex items-center gap-1 rounded-full border border-border bg-background py-0.5 pl-3 pr-1"
+        >
+          {g.name}
+          <button
+            onClick={() => run(() => api.detachGroupFromModifier(modifier.id, g.id))}
+            disabled={busy}
+            aria-label={`Stop asking ${g.name} after ${modifier.name}`}
+            className="rounded-full px-2 py-0.5 text-base leading-none text-muted hover:text-red-600 disabled:opacity-40"
+          >
+            ×
+          </button>
+        </span>
+      ))}
+      {candidates.length > 0 && (
+        <>
+          <select
+            id={selectId}
+            value={pick}
+            onChange={(e) => setPick(e.target.value)}
+            className={`${inputClass} w-auto min-w-[10rem] flex-1`}
+          >
+            <option value="">Pick a group…</option>
+            {candidates.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+              </option>
+            ))}
+          </select>
+          <button
+            onClick={() => run(() => api.attachGroupToModifier(modifier.id, pick))}
+            disabled={!pick || busy}
+            className={smallButton}
+          >
+            {busy ? "Saving…" : "Add"}
+          </button>
+        </>
+      )}
+      {error && <p className="w-full text-red-700 dark:text-red-300">{error}</p>}
+    </div>
   );
 }
 
