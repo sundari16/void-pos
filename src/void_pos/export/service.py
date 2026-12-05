@@ -34,6 +34,7 @@ from ..models import (
     Refund,
     Staff,
 )
+from ..models.catalog import ModifierModifierGroup
 
 CSV_ENTITIES = ("menu_items", "orders", "order_lines", "payments", "customers", "loyalty_ledger")
 
@@ -51,6 +52,16 @@ def export_location(session: Session, location_id: str) -> dict[str, Any]:
     modifiers = (
         session.scalars(select(Modifier).where(Modifier.group_id.in_(group_ids))).all()
         if group_ids
+        else []
+    )
+    modifier_ids = [m.id for m in modifiers]
+    nested = (
+        session.execute(
+            select(ModifierModifierGroup.modifier_id, ModifierModifierGroup.modifier_group_id)
+            .where(ModifierModifierGroup.modifier_id.in_(modifier_ids))
+            .order_by(ModifierModifierGroup.modifier_id, ModifierModifierGroup.modifier_group_id)
+        ).all()
+        if modifier_ids
         else []
     )
     orders = session.scalars(select(Order).where(Order.location_id == location_id)).all()
@@ -121,6 +132,11 @@ def export_location(session: Session, location_id: str) -> dict[str, Any]:
             "items": [_menu_item(i) for i in items],
             "modifier_groups": [_modifier_group(g) for g in groups],
             "modifiers": [_modifier(m) for m in modifiers],
+            # Nested modifiers: the groups a modifier opens once it is chosen.
+            "modifier_modifier_groups": [
+                {"modifier_id": modifier_id, "modifier_group_id": group_id}
+                for modifier_id, group_id in nested
+            ],
         },
         "customers": [
             {**_customer(c), "loyalty_balance": balances.get(c.id, 0)} for c in customers

@@ -64,7 +64,8 @@ def encode_ticket(ticket: KitchenTicket, rasterizer: Rasterizer | None = None) -
     for line in ticket.lines:
         if line.is_modifier:
             label = line.text if line.quantity == 1 else f"{line.quantity}x {line.text}"
-            out += b"  + " + _render_line(label, rasterizer)
+            # Two spaces in per level: a modifier's own choice sits under its modifier.
+            out += b"  " * max(line.depth, 1) + b"+ " + _render_line(label, rasterizer)
         else:
             out += _render_line(f"{line.quantity}x {line.text}", rasterizer)
     out += LF * 3

@@ -35,15 +35,25 @@ def payments_by_provider(session: Session, location_id: str, business_date: date
 def revenue_class_sales(session: Session, location_id: str, business_date: date) -> dict[str, int]:
     """Net sales grouped by revenue class (the line's category) over paid orders — the
     basis for tip-outs. A modifier with no category of its own counts in its item's class,
-    once per unit of the item. Lines with no category fall under ``uncategorized``."""
-    item = aliased(OrderLine)
-    category = func.coalesce(OrderLine.category_snapshot, item.category_snapshot)
+    once per unit of the item; a sub-modifier likewise counts in its modifier's class (or
+    the item's), once per unit of its modifier per unit of the item. Lines with no
+    category fall under ``uncategorized``."""
+    parent = aliased(OrderLine)  # the item of a modifier; the modifier of a sub-modifier
+    item = aliased(OrderLine)  # a sub-modifier's item
+    category = func.coalesce(
+        OrderLine.category_snapshot, parent.category_snapshot, item.category_snapshot
+    )
     # 64-bit before multiplying: price x modifier qty x item qty overflows a 32-bit integer.
-    quantity = cast(OrderLine.quantity, BigInteger) * func.coalesce(item.quantity, 1)
+    quantity = (
+        cast(OrderLine.quantity, BigInteger)
+        * func.coalesce(parent.quantity, 1)
+        * func.coalesce(item.quantity, 1)
+    )
     rows = session.execute(
         select(category, func.sum(cast(OrderLine.unit_price_cents, BigInteger) * quantity))
         .join(Order, Order.id == OrderLine.order_id)
-        .outerjoin(item, item.id == OrderLine.parent_line_id)
+        .outerjoin(parent, parent.id == OrderLine.parent_line_id)
+        .outerjoin(item, item.id == parent.parent_line_id)
         .where(
             Order.location_id == location_id,
             Order.business_date == business_date,

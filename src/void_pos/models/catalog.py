@@ -37,8 +37,11 @@ class MenuItem(Base, TimestampMixin):
 
 
 class ModifierGroup(Base, TimestampMixin):
-    """e.g. "Spice level" with min/max selectable. Nesting (a modifier owning a child
-    group) is deferred — the model starts at depth 1."""
+    """e.g. "Spice level" with min/max selectable. A group applies to menu items
+    (``MenuItemModifierGroup``) and can also sit under a modifier of another group
+    (``ModifierModifierGroup``): Thali -> "Choose curry" -> Butter Chicken -> "Spice level".
+    One level of that nesting, so an order line tree is at most item -> modifier ->
+    sub-modifier."""
 
     __tablename__ = "modifier_group"
 
@@ -67,6 +70,19 @@ class MenuItemModifierGroup(Base):
     __tablename__ = "menu_item_modifier_group"
 
     menu_item_id: Mapped[str] = mapped_column(ForeignKey("menu_item.id"), primary_key=True)
+    modifier_group_id: Mapped[str] = mapped_column(
+        ForeignKey("modifier_group.id"), primary_key=True
+    )
+
+
+class ModifierModifierGroup(Base):
+    """Which modifier groups a modifier opens once it is chosen (its sub-choices). The
+    menu service keeps this one level deep and free of cycles: a group that sits under a
+    modifier has no modifiers that open groups of their own."""
+
+    __tablename__ = "modifier_modifier_group"
+
+    modifier_id: Mapped[str] = mapped_column(ForeignKey("modifier.id"), primary_key=True)
     modifier_group_id: Mapped[str] = mapped_column(
         ForeignKey("modifier_group.id"), primary_key=True
     )

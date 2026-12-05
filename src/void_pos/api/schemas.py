@@ -9,7 +9,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     StringConstraints,
+    model_serializer,
     model_validator,
 )
 
@@ -25,6 +27,7 @@ from ..events.payloads import (
     check_line_tree,
 )
 from ..ids import Ulid
+from ..linetree import walk
 from ..menu.service import TillMenu
 from ..models import Device, Location, MenuChange, OrderLine, Payment, Refund
 from ..orders.kitchen import KitchenTicket
@@ -269,8 +272,19 @@ class ReadyResponse(BaseModel):
 
 
 class KitchenModifierOut(BaseModel):
+    """A modifier under a kitchen line. A modifier's own choice (a sub-modifier) follows
+    it in the list with ``depth`` 2; ``depth`` is left out for a plain modifier."""
+
     name: str
     quantity: int
+    depth: int = 1
+
+    @model_serializer(mode="wrap")
+    def _depth_only_when_nested(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if data.get("depth") == 1:
+            del data["depth"]
+        return data
 
 
 class KitchenLineOut(BaseModel):
@@ -298,13 +312,18 @@ class KitchenTicketOut(BaseModel):
     @classmethod
     def of(cls, ticket: KitchenTicket) -> KitchenTicketOut:
         o = ticket.order
-        waiting = {line.id for line in ticket.lines}
+        # Each waiting line that isn't under another waiting line heads an entry; all that
+        # sits under it follows as its modifiers, a sub-modifier right after its modifier.
+        heads: list[OrderLine] = []
         modifiers: dict[str, list[KitchenModifierOut]] = {}
-        for line in ticket.lines:
-            parent = line.parent_line_id
-            if parent is not None and parent in waiting:
-                modifiers.setdefault(parent, []).append(
-                    KitchenModifierOut(name=_kitchen_name(line), quantity=line.quantity)
+        for line, depth in walk(ticket.lines, orphans_as_roots=True):
+            if depth == 0:
+                heads.append(line)
+            else:
+                modifiers.setdefault(heads[-1].id, []).append(
+                    KitchenModifierOut(
+                        name=_kitchen_name(line), quantity=line.quantity, depth=depth
+                    )
                 )
         return cls(
             order_id=o.id,
@@ -324,8 +343,7 @@ class KitchenTicketOut(BaseModel):
                     course_number=line.course_number,
                     modifiers=modifiers.get(line.id, []),
                 )
-                for line in ticket.lines
-                if line.parent_line_id not in waiting
+                for line in heads
             ],
         )
 
@@ -580,8 +598,13 @@ class TillMenuItem(MenuItemOut):
     available_now: bool
 
 
+class TillModifier(ModifierOut):
+    # The groups this modifier opens once chosen (Butter Chicken -> "Spice level").
+    modifier_group_ids: list[str]
+
+
 class TillModifierGroup(ModifierGroupOut):
-    modifiers: list[ModifierOut]
+    modifiers: list[TillModifier]
     available_now: bool
 
 
@@ -611,7 +634,13 @@ class TillMenuOut(BaseModel):
             modifier_groups=[
                 TillModifierGroup(
                     **ModifierGroupOut.model_validate(entry.group).model_dump(),
-                    modifiers=[ModifierOut.model_validate(m) for m in entry.modifiers],
+                    modifiers=[
+                        TillModifier(
+                            **ModifierOut.model_validate(m).model_dump(),
+                            modifier_group_ids=menu.opened_groups.get(m.id, []),
+                        )
+                        for m in entry.modifiers
+                    ],
                     available_now=entry.available_now,
                 )
                 for entry in menu.groups
@@ -783,6 +812,16 @@ class ReceiptLineOut(BaseModel):
     name: str
     amount_cents: int
     is_modifier: bool
+    # 0 an item, 1 its modifier, 2 a modifier's own choice (a sub-modifier). Only sent for
+    # a sub-modifier, so a receipt without one reads exactly as it always has.
+    depth: int = 0
+
+    @model_serializer(mode="wrap")
+    def _depth_only_when_nested(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if data.get("depth", 0) < 2:
+            data.pop("depth", None)
+        return data
 
 
 class ReceiptPaymentOut(BaseModel):
