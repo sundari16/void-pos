@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from sqlalchemy import Boolean, ForeignKey, String
+from datetime import datetime
+
+from sqlalchemy import Boolean, DateTime, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..ids import new_ulid
@@ -23,3 +25,7 @@ class Customer(Base, TimestampMixin):
     # Consent to marketing (SMS/email campaigns). The campaign service only ever targets
     # customers who opted in, whatever audience is asked for.
     marketing_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # When they last opted out (the unsubscribe link, or the owner on their behalf).
+    marketing_opted_out_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

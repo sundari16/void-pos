@@ -11,7 +11,7 @@ export function AppHeader() {
   const pathname = usePathname();
 
   // The customer storefront (/order) is not the staff app: it brings its own header.
-  if (pathname?.startsWith("/order")) return null;
+  if (pathname?.startsWith("/order") || pathname?.startsWith("/unsubscribe")) return null;
 
   return (
     <header className="sticky top-0 z-20 border-b border-border bg-surface/90 backdrop-blur">
