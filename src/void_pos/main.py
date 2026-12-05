@@ -11,6 +11,7 @@ from .api import (
     admin_router,
     aggregator_router,
     board_router,
+    delivery_app_router,
     delivery_router,
     device_router,
     install_error_handlers,
@@ -51,6 +52,7 @@ app.include_router(board_router)
 app.include_router(online_router)
 app.include_router(report_router)
 app.include_router(aggregator_router)
+app.include_router(delivery_app_router)
 app.include_router(delivery_router)
 app.include_router(voice_router)
 app.include_router(marketing_router)

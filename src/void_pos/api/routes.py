@@ -9,6 +9,13 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 
+from ..aggregators.manual import (
+    PLATFORMS,
+    DeliveryAppProvider,
+    clean_code,
+    delivery_apps_for,
+    ensure_code_free,
+)
 from ..balance import balance_cents
 from ..clock import local_date
 from ..commands import Command
@@ -225,7 +232,9 @@ def read_kitchen(
     """The kitchen screen: every order with items the kitchen has been sent and hasn't
     finished, the longest-waiting first."""
     principal.require_location(location_id)
-    return [KitchenTicketOut.of(ticket) for ticket in kitchen_queue(session, location_id)]
+    tickets = kitchen_queue(session, location_id)
+    apps = delivery_apps_for(session, [t.order.id for t in tickets])
+    return [KitchenTicketOut.of(t, apps.get(t.order.id)) for t in tickets]
 
 
 @router.post("/orders/{order_id}/ready", response_model=ReadyResponse, tags=["kitchen"])
@@ -281,6 +290,18 @@ def pay_route(
         )
     elif body.method == "external":
         provider = ExternalProvider(external_ref=body.external_ref or "")
+    elif body.method == "delivery_app":
+        code = clean_code(body.external_ref or "")
+        order = get_order(session, order_id, location_id=device.location_id)
+        ensure_code_free(
+            session,
+            device.location_id,
+            body.platform or "",
+            code,
+            order.business_date,
+            except_payment_id=body.payment_id,
+        )
+        provider = DeliveryAppProvider(body.platform or "", code)
     else:
         provider = CashProvider()
     try:
@@ -332,6 +353,8 @@ def _refund_provider(
         return ExternalProvider(external_ref=external_ref or "")
     if payment is not None and payment.provider == "stripe":
         return StripeProvider(_stripe_or_503(stripe))
+    if payment is not None and payment.provider in PLATFORMS:
+        return DeliveryAppProvider(payment.provider, payment.external_ref or "")
     return CashProvider()
 
 
