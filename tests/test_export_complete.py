@@ -74,9 +74,9 @@ def test_secret_columns_exist_and_are_never_exported() -> None:
     columns = {t.name: {c.name for c in t.columns} for t in Base.metadata.sorted_tables}
     for table, secret in SECRET_COLUMNS.items():
         assert set(secret) <= columns[table], f"{table}: {secret} not all columns any more"
-    for table in columns:
-        for column in columns[table]:
-            if column.endswith(("_hash", "_secret", "_token")) or column in ("refresh_token",):
+    for table, names in columns.items():
+        for column in names:
+            if column.endswith(("_hash", "_secret", "_token")) or column == "refresh_token":
                 assert column in SECRET_COLUMNS.get(table, ()), (
                     f"{table}.{column} looks like a secret: list it in SECRET_COLUMNS "
                     "(or rename it if it is not one)"
