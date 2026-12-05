@@ -36,13 +36,13 @@ import argparse
 import getpass
 import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from .accounting import (
@@ -386,6 +386,8 @@ def build_parser() -> argparse.ArgumentParser:
     pt.add_argument("--host", help="defaults to VOIDPOS_KITCHEN_PRINTER_HOST")
     pt.add_argument("--port", type=int, help="defaults to VOIDPOS_KITCHEN_PRINTER_PORT (9100)")
     pt.add_argument("--font", help="defaults to VOIDPOS_KITCHEN_FONT_PATH")
+    pt.add_argument("--station", help="a kitchen station's name: send to that station's printer")
+    pt.add_argument("--location", help="the location of --station (needed if there are several)")
     return parser
 
 
@@ -974,10 +976,37 @@ def print_test(args: argparse.Namespace) -> str:
     return f"Sent a {len(data)}-byte test ticket to {host}:{port}.{note}"
 
 
+def print_station_test(session: Session, args: argparse.Namespace) -> str:
+    """Send the test ticket to a kitchen station's own printer."""
+    from .models import Location
+    from .stations import list_stations, print_test_page
+
+    location_id = args.location
+    if location_id is None:
+        ids = list(session.scalars(select(Location.id)))
+        if len(ids) != 1:
+            raise VoidPosError("this server has several locations; pass --location", code="no_location")
+        location_id = ids[0]
+    wanted = " ".join(args.station.split()).casefold()
+    station = next(
+        (s for s in list_stations(session, location_id) if s.name.casefold() == wanted), None
+    )
+    if station is None:
+        raise VoidPosError(f"there is no station called {args.station}", code="no_station")
+    font = args.font or settings.kitchen_font_path
+    size = print_test_page(station, PillowRasterizer(font) if font else None)
+    return f"Sent a {size}-byte test ticket to {station.name} ({station.printer_host}:{station.printer_port or 9100})."
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        output = print_test(args) if args.command == "print-test" else _with_database(args)
+        if args.command == "print-test" and args.station:
+            output = _with_database(args, print_station_test)
+        elif args.command == "print-test":
+            output = print_test(args)
+        else:
+            output = _with_database(args)
     except VoidPosError as exc:
         print(f"error: {exc.message}", file=sys.stderr)
         return 1
@@ -985,12 +1014,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def _with_database(args: argparse.Namespace) -> str:
+def _with_database(
+    args: argparse.Namespace, handler: Callable[[Session, argparse.Namespace], str] | None = None
+) -> str:
     engine = create_engine(args.database_url or settings.database_url)
     try:
         with Session(engine) as session:
-            output = run(
-                session, args, pairing_ttl=timedelta(minutes=settings.pairing_code_ttl_minutes)
+            output = (
+                handler(session, args)
+                if handler
+                else run(
+                    session, args, pairing_ttl=timedelta(minutes=settings.pairing_code_ttl_minutes)
+                )
             )
             if getattr(args, "dry_run", False):
                 session.rollback()

@@ -11,9 +11,11 @@ from .api import (
     admin_router,
     aggregator_router,
     board_router,
+    delivery_app_router,
     delivery_router,
     device_router,
     install_error_handlers,
+    kitchen_router,
     marketing_router,
     menu_bulk_router,
     menu_router,
@@ -51,12 +53,14 @@ app.include_router(board_router)
 app.include_router(online_router)
 app.include_router(report_router)
 app.include_router(aggregator_router)
+app.include_router(delivery_app_router)
 app.include_router(delivery_router)
 app.include_router(voice_router)
 app.include_router(marketing_router)
 app.include_router(unsubscribe_router)
 app.include_router(social_router)
 app.include_router(rostering_router)
+app.include_router(kitchen_router)
 
 
 @app.get("/health", tags=["health"])
