@@ -87,6 +87,26 @@ export function lineOut(line: LineIn): OrderLineOut {
   };
 }
 
+/** `roots` and every line under them, however deep: an item with its modifiers and their
+ *  own choices (src/void_pos/linetree.py). */
+export function subtreeIds(
+  lines: { id: string; parent_line_id: string | null }[],
+  roots: Iterable<string>,
+): Set<string> {
+  const found = new Set(roots);
+  // A parent's id sorts before its children's, but don't rely on it: sweep until settled.
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const line of lines) {
+      if (line.parent_line_id !== null && found.has(line.parent_line_id) && !found.has(line.id)) {
+        found.add(line.id);
+        grew = true;
+      }
+    }
+  }
+  return found;
+}
+
 /** Recompute everything derived: totals, GST, balance, tips, refunds, unsent lines. */
 export function withMoney(order: OrderResponse): OrderResponse {
   const lines = [...order.lines].sort(byId((l) => l.id));
@@ -262,12 +282,9 @@ export function applyEvent(order: OrderResponse | null, event: SyncEvent): Appli
     }
     case "order.lines_removed": {
       if (!unsettled) return { order, status: "conflict", detail: `can't change a ${order.state} order` };
-      const gone = new Set(p.line_ids as string[]);
-      const lines = order.lines.map((l) =>
-        !l.removed && (gone.has(l.id) || (l.parent_line_id !== null && gone.has(l.parent_line_id)))
-          ? { ...l, removed: true }
-          : l,
-      );
+      const live = order.lines.filter((l) => !l.removed);
+      const gone = subtreeIds(live, p.line_ids as string[]); // each item with all under it
+      const lines = order.lines.map((l) => (!l.removed && gone.has(l.id) ? { ...l, removed: true } : l));
       return settled({ ...order, lines });
     }
     case "order.adjusted": {

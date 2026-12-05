@@ -8,7 +8,14 @@ import type { NewAdjustment } from "../flows";
 import { formatCents, formatDelta } from "../lib/money";
 import { itemSubtotalCents, orderLineCount, orderTotalCents, type DraftItem } from "../lib/order";
 import { providerLabel, type PayMethod } from "../lib/payments";
-import { isUnsettled, placedItemCents, placedItems, refundable, sendLabel } from "../lib/placed";
+import {
+  isNestedChoice,
+  isUnsettled,
+  placedItemCents,
+  placedItems,
+  refundable,
+  sendLabel,
+} from "../lib/placed";
 import type { KitchenResponse, OrderLineOut, OrderResponse, VoidResponse } from "../lib/types";
 import { theme } from "../theme";
 import { Badge, Banner, Button, Chip, Muted } from "../ui";
@@ -316,7 +323,7 @@ function DraftLines({
             <View style={{ flex: 1 }}>
               <Text style={styles.lineName}>{item.name}</Text>
               {item.modifiers.map((mod) => (
-                <Text key={mod.ref} style={styles.modLine}>
+                <Text key={mod.ref} style={[styles.modLine, mod.parentRef ? styles.nestedLine : null]}>
                   + {mod.quantity > 1 ? `${mod.quantity}× ` : ""}
                   {mod.name}
                   {mod.unitPriceCents !== 0 ? `  ${formatDelta(mod.unitPriceCents * mod.quantity)}` : ""}
@@ -368,7 +375,10 @@ function PlacedLines({ order, onRemove }: { order: OrderResponse; onRemove?: (li
                 {line.sent ? "" : "  •"}
               </Text>
               {modifiers.map((mod) => (
-                <Text key={mod.id} style={styles.modLine}>
+                <Text
+                  key={mod.id}
+                  style={[styles.modLine, isNestedChoice({ line, modifiers }, mod) ? styles.nestedLine : null]}
+                >
                   + {mod.quantity > 1 ? `${mod.quantity}× ` : ""}
                   {mod.name}
                 </Text>
@@ -430,6 +440,7 @@ const styles = StyleSheet.create({
   lineTop: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: theme.space(2) },
   lineName: { fontSize: 15, fontWeight: "600", color: theme.colors.text },
   modLine: { marginTop: 2, fontSize: 13, color: theme.colors.muted },
+  nestedLine: { paddingLeft: 16 }, // a modifier's own choice, set in under its modifier
   amount: { fontSize: 15, color: theme.colors.text },
   lineActions: { marginTop: theme.space(2), flexDirection: "row", alignItems: "center", gap: theme.space(4) },
   qty: { flexDirection: "row", alignItems: "center", gap: theme.space(3) },

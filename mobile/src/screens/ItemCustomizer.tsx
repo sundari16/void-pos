@@ -1,15 +1,19 @@
 // Pick an item's quantity and modifiers before it goes on the order. Mirrors
 // web/src/components/ItemDialog.tsx: a pick-one group swaps its choice, other groups take
 // several (each with a count, up to the group's maximum), and Add waits until every required
-// group has its choices. A note for the kitchen goes on as a free-text line.
+// group has its choices. A chosen modifier that opens groups of its own (Butter Chicken ->
+// Spice level) shows them right under its group. A note for the kitchen goes on as a
+// free-text line.
 
 import { useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import {
+  chosenCents,
   chosenCount,
   chosenModifiers,
   groupOnSale,
   limitLabel,
+  selectionKey,
   selectionProblems,
   setCount,
   toggle,
@@ -18,7 +22,7 @@ import {
   type Selection,
 } from "../lib/menu";
 import { formatCents, formatDelta } from "../lib/money";
-import type { ModifierGroup, TillMenuItem } from "../lib/types";
+import type { Modifier, ModifierGroup, TillMenuItem } from "../lib/types";
 import { theme } from "../theme";
 import { Button, Muted } from "../ui";
 
@@ -41,8 +45,7 @@ export function ItemCustomizer({
   const [note, setNote] = useState("");
 
   const chosen = chosenModifiers(groups, selection);
-  const modsEach = chosen.reduce((sum, c) => sum + c.modifier.price_delta_cents * c.quantity, 0);
-  const subtotal = (item.base_price_cents + modsEach) * quantity;
+  const subtotal = (item.base_price_cents + chosenCents(chosen)) * quantity;
   const problems = selectionProblems(groups, selection, now);
 
   return (
@@ -67,13 +70,29 @@ export function ItemCustomizer({
             </View>
 
             {groups.map((group) => (
-              <GroupPicker
-                key={group.id}
-                group={group}
-                onSale={groupOnSale(group, now)}
-                selection={selection}
-                onChange={setSelection}
-              />
+              <View key={group.id} style={styles.groupBlock}>
+                <GroupPicker
+                  group={group}
+                  onSale={groupOnSale(group, now)}
+                  selection={selection}
+                  onChange={setSelection}
+                />
+                {group.modifiers.flatMap((mod) =>
+                  selection[mod.id]
+                    ? (mod.groups ?? []).map((nested) => (
+                        <View key={`${mod.id}/${nested.id}`} style={styles.nested}>
+                          <GroupPicker
+                            group={nested}
+                            under={mod}
+                            onSale={groupOnSale(nested, now)}
+                            selection={selection}
+                            onChange={setSelection}
+                          />
+                        </View>
+                      ))
+                    : [],
+                )}
+              </View>
             ))}
 
             <View>
@@ -109,37 +128,43 @@ export function ItemCustomizer({
 
 function GroupPicker({
   group,
+  under,
   onSale,
   selection,
   onChange,
 }: {
   group: ModifierGroup;
+  /** The chosen modifier these choices belong to; absent for the item's own groups. */
+  under?: Modifier;
   onSale: boolean;
   selection: Selection;
   onChange: (next: Selection) => void;
 }) {
   const multiple = group.max_select !== 1;
-  const full = group.max_select !== null && chosenCount(group, selection) >= group.max_select;
+  const full =
+    group.max_select !== null && chosenCount(group, selection, under?.id) >= group.max_select;
   const hours = windowLabel(group.available_from, group.available_to);
 
   return (
     <View style={{ opacity: onSale ? 1 : 0.6 }}>
       <View style={styles.legend}>
-        <Text style={styles.sectionLabel}>{group.name}</Text>
+        <Text style={[styles.sectionLabel, { flexShrink: 1 }]}>
+          {under ? `${group.name} for ${under.name}` : group.name}
+        </Text>
         <Muted style={{ fontSize: 12 }}>
           {onSale ? limitLabel(group) : `Not available now${hours ? ` (${hours})` : ""}`}
         </Muted>
       </View>
       <View style={styles.chipWrap}>
         {group.modifiers.map((mod) => {
-          const count = selection[mod.id] ?? 0;
+          const count = selection[selectionKey(mod.id, under?.id)] ?? 0;
           const delta = formatDelta(mod.price_delta_cents);
           const label = `${mod.name}${delta ? `  ${delta}` : ""}`;
           if (count && multiple) {
             return (
               <View key={mod.id} style={[styles.modChip, styles.modChipOn]}>
                 <Pressable
-                  onPress={() => onChange(setCount(group, selection, mod.id, count - 1))}
+                  onPress={() => onChange(setCount(group, selection, mod.id, count - 1, under?.id))}
                   hitSlop={6}
                   accessibilityLabel={`One less ${mod.name}`}
                 >
@@ -150,7 +175,7 @@ function GroupPicker({
                   {label}
                 </Text>
                 <Pressable
-                  onPress={() => onChange(setCount(group, selection, mod.id, count + 1))}
+                  onPress={() => onChange(setCount(group, selection, mod.id, count + 1, under?.id))}
                   disabled={full || !onSale}
                   hitSlop={6}
                   accessibilityLabel={`One more ${mod.name}`}
@@ -164,7 +189,7 @@ function GroupPicker({
           return (
             <Pressable
               key={mod.id}
-              onPress={() => onChange(toggle(group, selection, mod.id))}
+              onPress={() => onChange(toggle(group, selection, mod.id, under?.id))}
               disabled={disabled}
               accessibilityState={{ selected: count > 0, disabled }}
               style={[styles.modChip, count > 0 && styles.modChipOn, disabled && { opacity: 0.4 }]}
@@ -222,6 +247,13 @@ const styles = StyleSheet.create({
   body: { padding: theme.space(4), gap: theme.space(5) },
   row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   rowLabel: { fontSize: 15, fontWeight: "600", color: theme.colors.text },
+  groupBlock: { gap: theme.space(3) },
+  nested: {
+    marginLeft: theme.space(2),
+    paddingLeft: theme.space(3),
+    borderLeftWidth: 2,
+    borderLeftColor: theme.colors.accent,
+  },
   legend: {
     flexDirection: "row",
     alignItems: "baseline",

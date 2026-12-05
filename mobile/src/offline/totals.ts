@@ -45,17 +45,23 @@ export function rateRatio(rate: number): [bigint, bigint] {
   return [BigInt(m[1] + frac), 10n ** BigInt(frac.length)];
 }
 
-/** Each line's quantity for the whole order: a modifier's is its own times its item's. */
+/** Each line's quantity for the whole order: an item's own, a modifier's times its item's,
+ *  and a modifier's own choice (a nested modifier) times its modifier's times the item's.
+ *  A line whose parent isn't among `lines` counts as its own quantity, as on the server. */
 export function extendedQuantities(lines: MathLine[]): Map<string, number> {
-  const itemQty = new Map<string, number>();
-  for (const line of lines) if (line.parent_line_id === null) itemQty.set(line.id, line.quantity);
+  const byId = new Map(lines.map((line) => [line.id, line]));
+  const above = (line: MathLine) =>
+    line.parent_line_id === null ? undefined : byId.get(line.parent_line_id);
   return new Map(
-    lines.map((line) => [
-      line.id,
-      line.parent_line_id === null
-        ? line.quantity
-        : line.quantity * (itemQty.get(line.parent_line_id) ?? 1),
-    ]),
+    lines.map((line) => {
+      let quantity = line.quantity;
+      const seen = new Set([line.id]);
+      for (let parent = above(line); parent && !seen.has(parent.id); parent = above(parent)) {
+        seen.add(parent.id);
+        quantity *= parent.quantity;
+      }
+      return [line.id, quantity];
+    }),
   );
 }
 
