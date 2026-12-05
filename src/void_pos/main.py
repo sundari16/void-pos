@@ -14,9 +14,11 @@ from .api import (
     delivery_router,
     device_router,
     install_error_handlers,
+    marketing_router,
     menu_router,
     online_router,
     router,
+    unsubscribe_router,
     voice_router,
 )
 from .api.deps import get_session
@@ -43,6 +45,8 @@ app.include_router(online_router)
 app.include_router(aggregator_router)
 app.include_router(delivery_router)
 app.include_router(voice_router)
+app.include_router(marketing_router)
+app.include_router(unsubscribe_router)
 
 
 @app.get("/health", tags=["health"])
