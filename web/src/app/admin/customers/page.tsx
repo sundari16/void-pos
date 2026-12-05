@@ -2,7 +2,8 @@
 
 import { useEffect, useId, useState } from "react";
 import { useAdminLocation } from "@/components/admin/AdminProvider";
-import { Badge, Dialog, ErrorNote, inputClass, PageHeader } from "@/components/admin/ui";
+import { useMarketingApi } from "@/components/admin/useMarketingApi";
+import { Badge, Dialog, ErrorNote, inputClass, PageHeader, smallButton } from "@/components/admin/ui";
 import { errorDetail, type AdminApi } from "@/lib/adminApi";
 import type { CustomerOut, OrderSummary } from "@/lib/adminTypes";
 import { formatCents } from "@/lib/money";
@@ -24,6 +25,7 @@ export default function CustomersPage() {
   const [customers, setCustomers] = useState<CustomerOut[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showing, setShowing] = useState<CustomerOut | null>(null);
+  const marketing = useMarketingApi();
   const uid = useId();
 
   // Search as the owner types, a moment after they stop; a slower answer to an earlier
@@ -48,6 +50,21 @@ export default function CustomersPage() {
       clearTimeout(timer);
     };
   }, [api, location.id, search]);
+
+  async function setOptIn(customer: CustomerOut, optIn: boolean) {
+    if (!marketing) return;
+    try {
+      const out = await marketing.setOptIn(customer.id, optIn);
+      setCustomers(
+        (list) =>
+          list?.map((c) => (c.id === customer.id ? { ...c, marketing_opt_in: out.opt_in } : c)) ??
+          null,
+      );
+      setError(null);
+    } catch (err) {
+      setError(errorDetail(err));
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -89,6 +106,7 @@ export default function CustomersPage() {
                 <th className="px-4 py-2.5 text-right font-semibold">Orders</th>
                 <th className="px-4 py-2.5 font-semibold">Last order</th>
                 <th className="px-4 py-2.5 text-right font-semibold">Points</th>
+                <th className="px-4 py-2.5 font-semibold">Offers</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -101,7 +119,11 @@ export default function CustomersPage() {
                     >
                       {c.name || "No name"}
                     </button>{" "}
-                    {c.marketing_opt_in && <Badge tone="good">Offers OK</Badge>}
+                    {c.marketing_opt_in ? (
+                      <Badge tone="good">Offers OK</Badge>
+                    ) : (
+                      <Badge tone="neutral">No offers</Badge>
+                    )}
                   </td>
                   <td className="px-4 py-2.5 text-muted">
                     {[c.phone, c.email].filter(Boolean).join(" · ") || "None"}
@@ -111,6 +133,17 @@ export default function CustomersPage() {
                     {c.last_order_date ? formatDay(c.last_order_date) : "Never"}
                   </td>
                   <td className="px-4 py-2.5 text-right tabular-nums">{c.loyalty_balance}</td>
+                  <td className="px-4 py-2.5">
+                    {c.marketing_opt_in && (
+                      <button
+                        onClick={() => setOptIn(c, false)}
+                        className={smallButton}
+                        aria-label={`Stop offers to ${c.name || "this customer"}`}
+                      >
+                        Opt out
+                      </button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
