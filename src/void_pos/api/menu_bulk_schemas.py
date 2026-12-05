@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field, model_validator
 from ..events.payloads import MAX_LINE_CENTS
 from ..ids import Ulid
 from ..menu.bulk import MAX_OPERATIONS, ItemPlan
+from ..menu.schedule import days_of, describe
+from ..models import MenuCategorySchedule
 from .schemas import LocalTime
 
 
@@ -101,4 +103,32 @@ class BulkResult(BaseModel):
             updated=sum(1 for p in plans if p.after and not p.delete),
             deleted=sum(1 for p in plans if p.delete),
             items=[BulkItemResult.of(p) for p in plans],
+        )
+
+
+class CategoryHoursIn(BaseModel):
+    """Hours a whole category is sold. ``days`` is Monday = 0 to Sunday = 6; no times and
+    every day removes the hours."""
+
+    category: str = Field(min_length=1, max_length=120)
+    available_from: LocalTime | None = None
+    available_to: LocalTime | None = None
+    days: list[int] = Field(default_factory=lambda: list(range(7)), max_length=7)
+
+
+class CategoryHoursOut(BaseModel):
+    category: str
+    available_from: time | None
+    available_to: time | None
+    days: list[int]
+    summary: str
+
+    @classmethod
+    def of(cls, rule: MenuCategorySchedule) -> CategoryHoursOut:
+        return cls(
+            category=rule.category,
+            available_from=rule.available_from,
+            available_to=rule.available_to,
+            days=days_of(rule.weekdays),
+            summary=describe(rule),
         )

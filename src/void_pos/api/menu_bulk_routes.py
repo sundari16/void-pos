@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
+from ..errors import NotFound
 from ..menu.bulk import apply_bulk, plan_bulk
+from ..menu.schedule import clear_schedule, list_schedules, set_schedule
+from ..models import Location
 from .auth import AdminDep
 from .deps import get_session
-from .menu_bulk_schemas import BulkEdit, BulkResult
+from .menu_bulk_schemas import BulkEdit, BulkResult, CategoryHoursIn, CategoryHoursOut
 
 router = APIRouter(tags=["menu"])
 
@@ -29,3 +32,42 @@ def bulk_menu_edit(
     plans = apply_bulk(session, location_id, operations)
     session.commit()
     return BulkResult.of(plans, preview=False)
+
+
+def _require_location(session: Session, location_id: str) -> None:
+    if session.get(Location, location_id) is None:
+        raise NotFound("location not found")
+
+
+@router.get("/locations/{location_id}/menu/category-hours", response_model=list[CategoryHoursOut])
+def read_category_hours(location_id: str, session: SessionDep, _: AdminDep) -> list[CategoryHoursOut]:
+    """The hours set for whole categories ("Lunch specials, 11:00 to 15:00, Monday to Friday")."""
+    _require_location(session, location_id)
+    return [CategoryHoursOut.of(rule) for rule in list_schedules(session, location_id)]
+
+
+@router.put("/locations/{location_id}/menu/category-hours", response_model=list[CategoryHoursOut])
+def write_category_hours(
+    location_id: str, body: CategoryHoursIn, session: SessionDep, _: AdminDep
+) -> list[CategoryHoursOut]:
+    """Set (or, with no times and every day, remove) one category's hours."""
+    _require_location(session, location_id)
+    set_schedule(
+        session,
+        location_id,
+        body.category,
+        available_from=body.available_from,
+        available_to=body.available_to,
+        days=body.days,
+    )
+    session.commit()
+    return [CategoryHoursOut.of(rule) for rule in list_schedules(session, location_id)]
+
+
+@router.delete("/locations/{location_id}/menu/category-hours", status_code=status.HTTP_204_NO_CONTENT)
+def delete_category_hours(
+    location_id: str, session: SessionDep, _: AdminDep, category: Annotated[str, Query(min_length=1)]
+) -> None:
+    _require_location(session, location_id)
+    clear_schedule(session, location_id, category)
+    session.commit()

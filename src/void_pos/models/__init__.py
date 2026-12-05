@@ -11,6 +11,7 @@ from .crm import Customer
 from .delivery import Delivery
 from .event import Event, SyncCounter
 from .loyalty import LoyaltyLedger
+from .menu_schedule import MenuCategorySchedule
 from .order import Order, OrderAdjustment, OrderLine
 from .org import Device, DiningTable, Location, Org, Staff
 from .payment import Payment, Refund
@@ -31,6 +32,7 @@ __all__ = [
     "FeatureRequestVote",
     "Location",
     "LoyaltyLedger",
+    "MenuCategorySchedule",
     "MenuChange",
     "MenuItem",
     "MenuItemModifierGroup",
