@@ -225,7 +225,7 @@ function Ticket({
                 <div className="pl-7 text-sm text-muted">{where.join(" · ")}</div>
               )}
               {line.modifiers.map((modifier, index) => (
-                <div key={index} className="pl-7 text-muted">
+                <div key={index} className={`${modifier.depth === 2 ? "pl-12" : "pl-7"} text-muted`}>
                   {modifier.quantity > 1 ? `${modifier.quantity}× ` : ""}
                   {modifier.name}
                 </div>

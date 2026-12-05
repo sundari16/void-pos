@@ -32,7 +32,7 @@ export function OrderTicket({
               {item.modifiers.length > 0 && (
                 <ul className="mt-1 space-y-0.5 text-sm text-muted">
                   {item.modifiers.map((mod) => (
-                    <li key={mod.ref} className="flex gap-1">
+                    <li key={mod.ref} className={`flex gap-1 ${mod.parentRef ? "pl-4" : ""}`}>
                       <span>
                         + {mod.quantity > 1 ? `${mod.quantity}× ` : ""}
                         {mod.name}
