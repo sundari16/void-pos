@@ -10,6 +10,8 @@ import { ErrorNote, Notice, primaryButton, secondaryButton, smallButton } from "
 const NAV = [
   { href: "/admin/menu", label: "Menu" },
   { href: "/admin/staff", label: "Staff" },
+  { href: "/admin/roster", label: "Roster" },
+  { href: "/admin/timesheets", label: "Timesheets" },
   { href: "/admin/tills", label: "Tills" },
   { href: "/admin/tables", label: "Tables" },
   { href: "/admin/customers", label: "Customers" },
