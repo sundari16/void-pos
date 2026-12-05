@@ -37,7 +37,8 @@ from ..errors import Conflict, InvalidRequest
 from ..events import EventType
 from ..ids import new_ulid
 from ..models import ACCEPTED, REJECTED, AggregatorOrder, Device, Order
-from ..printing import Printer, Rasterizer, print_order
+from ..printing import Printer, Rasterizer
+from ..stations import print_tickets
 from .menu import build_menu_snapshot
 from .provider import AggregatorProvider, MenuPublishResult, NormalizedOrder
 
@@ -156,9 +157,11 @@ def ingest_order(
         },
         day,
     )
-    # Fire it to the kitchen, like any online order (print best-effort if a printer is set).
-    if printer is not None:
-        print_order(session, order_id, printer, rasterizer, heading="ONLINE")
+    # Fire it to the kitchen, like any online order: one ticket per kitchen station when the
+    # venue has stations, else on the configured printer if there is one.
+    order = session.get(Order, order_id)
+    assert order is not None, "the order was just placed"
+    print_tickets(session, order, printer, rasterizer, heading="ONLINE")
     _record(session, device, EventType.ORDER_SENT, {"order_id": order_id}, day)
 
     provider.accept(normalized.external_order_id, prep_minutes=prep_minutes)

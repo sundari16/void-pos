@@ -19,7 +19,8 @@ from ..events.payloads import MAX_ORDER_LINES, AdjustmentIn, OrderLineIn
 from ..events.types import OPEN, PAID, REFUNDED, SENT, VOIDED
 from ..linetree import subtree_ids
 from ..models import Device, Order, OrderLine, Payment, Staff
-from ..printing import Printer, Rasterizer, print_order
+from ..printing import Printer, Rasterizer
+from ..stations import Prints, print_tickets
 from ..totals import order_math
 from .rules import check_order_lines
 
@@ -35,6 +36,7 @@ class VoidOutcome:
     order: Order
     printed: bool
     replayed: bool
+    unprinted: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -44,6 +46,7 @@ class KitchenOutcome:
     ticket_bytes: int
     replayed: bool
     lines_sent: int = 0  # 0: nothing new, so the ticket was a reprint
+    unprinted: tuple[str, ...] = ()  # kitchen stations whose printer didn't answer
 
 
 def get_order(
@@ -169,11 +172,7 @@ def send_to_kitchen(
         heading, only = "ORDER", None
     else:
         heading, only = "ADDED", unsent
-    data = (
-        print_order(session, order_id, printer, rasterizer, line_ids=only, heading=heading)
-        if printer is not None
-        else None
-    )
+    prints = print_tickets(session, order, printer, rasterizer, line_ids=only, heading=heading)
     record(
         session,
         device,
@@ -184,10 +183,11 @@ def send_to_kitchen(
     )
     return KitchenOutcome(
         order,
-        printed=data is not None,
-        ticket_bytes=len(data) if data is not None else 0,
+        printed=prints.printed,
+        ticket_bytes=prints.ticket_bytes,
         replayed=False,
         lines_sent=len(unsent),
+        unprinted=prints.unprinted,
     )
 
 
@@ -224,7 +224,7 @@ def void_order(
         )
 
     ensure_seq_free(session, device, command)
-    printed = False
+    prints = Prints()
     sent = list(
         session.scalars(
             select(OrderLine.id).where(
@@ -234,9 +234,10 @@ def void_order(
             )
         )
     )
-    if sent and printer is not None:
-        print_order(session, order_id, printer, rasterizer, void_reason=reason, line_ids=sent)
-        printed = True
+    if sent:
+        prints = print_tickets(
+            session, order, printer, rasterizer, void_reason=reason, line_ids=sent
+        )
     record(
         session,
         device,
@@ -253,7 +254,9 @@ def void_order(
         },
         business_date=order.business_date,
     )
-    return VoidOutcome(order, printed=printed, replayed=False)
+    return VoidOutcome(
+        order, printed=prints.printed, replayed=False, unprinted=prints.unprinted
+    )
 
 
 Approver = Callable[[], Staff | None]
@@ -317,8 +320,8 @@ def remove_lines(
     sent = [x.id for x in lines if x.sent_at and x.id in gone]
     manager = approver() if sent else None
     ensure_seq_free(session, device, command)
-    if sent and printer is not None:
-        print_order(session, order_id, printer, rasterizer, line_ids=sent, heading="CANCEL")
+    if sent:
+        print_tickets(session, order, printer, rasterizer, line_ids=sent, heading="CANCEL")
     record(
         session,
         device,

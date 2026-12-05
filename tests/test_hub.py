@@ -51,6 +51,8 @@ from void_pos.models import (
     DiningTable,
     Event,
     HubKey,
+    KitchenStation,
+    KitchenStationCategory,
     MenuCategorySchedule,
     MenuItem,
     Modifier,
@@ -348,6 +350,41 @@ def test_first_pull_bootstraps_the_hub_and_a_refresh_follows_upstream_edits(worl
     with Session(hub) as s:
         assert s.get(MenuItem, world.venue.item_id).name == "Ghee Roast Dosa"  # type: ignore[union-attr]
     assert _count(hub, DiningTable) == 0 and _count(hub, ModifierModifierGroup) == 0
+
+
+def test_kitchen_stations_follow_the_upstream(world: World) -> None:
+    with Session(world.up_engine) as s:
+        grill = KitchenStation(
+            location_id=world.venue.location_id, name="Grill", printer_host="10.0.0.9", is_default=True
+        )
+        s.add(grill)
+        s.flush()
+        s.add(
+            KitchenStationCategory(
+                location_id=world.venue.location_id, station_id=grill.id, category="Mains"
+            )
+        )
+        s.commit()
+    _pull(world)
+    with Session(world.hub_engine) as s:
+        assert s.scalars(select(KitchenStation)).one().printer_host == "10.0.0.9"
+        assert s.scalars(select(KitchenStationCategory)).one().category == "Mains"
+    # The same category moves to another row upstream (new id): no clash on the hub.
+    with Session(world.up_engine) as s:
+        old = s.scalars(select(KitchenStationCategory)).one()
+        station_id = old.station_id
+        s.delete(old)
+        s.flush()
+        s.add(
+            KitchenStationCategory(
+                location_id=world.venue.location_id, station_id=station_id, category="Mains"
+            )
+        )
+        s.commit()
+        new_id = s.scalars(select(KitchenStationCategory)).one().id
+    _pull(world)
+    with Session(world.hub_engine) as s:
+        assert s.scalars(select(KitchenStationCategory)).one().id == new_id
 
 
 def test_a_refresh_never_moves_a_tills_sequence_backwards(world: World) -> None:

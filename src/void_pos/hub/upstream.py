@@ -33,6 +33,8 @@ from ..models import (
     DiningTable,
     Event,
     HubKey,
+    KitchenStation,
+    KitchenStationCategory,
     Location,
     MenuCategorySchedule,
     MenuItem,
@@ -57,6 +59,8 @@ TABLE_ORDER = (
     "device",
     "staff",
     "dining_table",
+    "kitchen_station",
+    "kitchen_station_category",
     "modifier_group",
     "menu_item",
     "modifier",
@@ -141,6 +145,22 @@ def build_bootstrap(session: Session, location_id: str, *, cursor: str | None = 
         "staff": _rows(_all(session, Staff, Staff.location_id == location_id, order=(Staff.id,))),
         "dining_table": _rows(
             _all(session, DiningTable, DiningTable.location_id == location_id, order=(DiningTable.id,))
+        ),
+        "kitchen_station": _rows(
+            _all(
+                session,
+                KitchenStation,
+                KitchenStation.location_id == location_id,
+                order=(KitchenStation.id,),
+            )
+        ),
+        "kitchen_station_category": _rows(
+            _all(
+                session,
+                KitchenStationCategory,
+                KitchenStationCategory.location_id == location_id,
+                order=(KitchenStationCategory.id,),
+            )
         ),
         "modifier_group": _rows(groups),
         "menu_item": _rows(items),

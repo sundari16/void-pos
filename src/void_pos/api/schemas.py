@@ -272,6 +272,7 @@ class KitchenResponse(BaseModel):
     ticket_bytes: int
     lines_sent: int  # lines the kitchen hadn't had; 0 means the ticket was a reprint
     replayed: bool = False
+    unprinted_stations: list[str] | None = None  # only when a station's printer didn't answer
 
 
 class ReadyRequest(CommandIn):
@@ -378,6 +379,7 @@ class VoidResponse(BaseModel):
     state: str
     printed: bool  # a VOID ticket went to the kitchen (only if it had the order)
     replayed: bool = False
+    unprinted_stations: list[str] | None = None
 
 
 class StripeIntentRequest(BaseModel):

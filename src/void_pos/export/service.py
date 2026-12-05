@@ -59,6 +59,7 @@ from ..models import (
     XeroConnection,
 )
 from ..models.catalog import ModifierModifierGroup
+from ..models.kitchen import KitchenStation, KitchenStationCategory
 from ..models.menu_schedule import MenuCategorySchedule
 from ..models.rostering import ClockEntryChange, PayRules, PublicHoliday, StaffPayRate
 
@@ -99,6 +100,8 @@ EXPORTED_TABLES: dict[str, str] = {
     "public_holiday": "pay.public_holidays",
     "staff_pay_rate": "pay.staff_rates",
     "menu_category_schedule": "menu.category_hours",
+    "kitchen_station": "kitchen.stations",
+    "kitchen_station_category": "kitchen.categories",
     "modifier_modifier_group": "menu.modifier_modifier_groups",
     "event": "events",
 }
@@ -228,6 +231,10 @@ def export_location(
     category_hours = _all(
         session, MenuCategorySchedule, MenuCategorySchedule.location_id == location_id
     )
+    stations = _all(session, KitchenStation, KitchenStation.location_id == location_id)
+    station_categories = _all(
+        session, KitchenStationCategory, KitchenStationCategory.location_id == location_id
+    )
     requests = _all(session, FeatureRequest)
     votes = _all(session, FeatureRequestVote)
     events = (
@@ -285,6 +292,11 @@ def export_location(
         "tables": [
             {"id": t.id, "label": t.label, "area": t.area, "seats": t.seats} for t in tables
         ],
+        # Kitchen stations (with their printer addresses) and which category each makes.
+        "kitchen": {
+            "stations": [_dump(s) for s in stations],
+            "categories": [_dump(c) for c in station_categories],
+        },
         "menu": {
             "items": [_menu_item(i) for i in items],
             "modifier_groups": [_modifier_group(g) for g in groups],

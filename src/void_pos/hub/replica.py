@@ -25,6 +25,8 @@ from ..models import (
     Device,
     DiningTable,
     HubUpstreamEvent,
+    KitchenStation,
+    KitchenStationCategory,
     Location,
     MenuCategorySchedule,
     MenuItem,
@@ -44,6 +46,8 @@ MODELS: dict[str, type[Base]] = {
     "device": Device,
     "staff": Staff,
     "dining_table": DiningTable,
+    "kitchen_station": KitchenStation,
+    "kitchen_station_category": KitchenStationCategory,
     "modifier_group": ModifierGroup,
     "menu_item": MenuItem,
     "modifier": Modifier,
@@ -62,7 +66,12 @@ MIRRORED_DELETES = (
     "menu_item",
     "dining_table",
     "menu_category_schedule",
+    "kitchen_station_category",
+    "kitchen_station",
 )
+# Rows with a unique (location, category): the ones the upstream dropped go first, so a
+# category that moved to another row there does not collide with its old row here.
+DROP_BEFORE_UPSERT = ("menu_category_schedule", "kitchen_station_category")
 KEEP_LOCAL_MAX = {"device": ("last_seq",)}
 TIMESTAMPS = ("created_at", "updated_at")
 
@@ -138,12 +147,23 @@ def apply_bootstrap(session: Session, payload: dict[str, Any]) -> dict[str, int]
     tables: dict[str, list[dict[str, Any]]] = payload["tables"]
     location_id: str = payload["location_id"]
     changed: dict[str, int] = {}
+    scopes = _scopes(location_id)
+    early: dict[str, int] = {}
+    for name in DROP_BEFORE_UPSERT:
+        early[name] = _drop_missing(session, name, tables.get(name, []), scopes[name])
     for name in TABLE_ORDER:
-        changed[name] = _upsert(session, name, tables.get(name, []))
+        changed[name] = _upsert(session, name, tables.get(name, [])) + early.get(name, 0)
     if session.get(SyncCounter, location_id) is None:
         session.add(SyncCounter(location_id=location_id, last_seq=0))
         session.flush()
 
+    for name in MIRRORED_DELETES:
+        if name not in DROP_BEFORE_UPSERT:
+            changed[name] += _drop_missing(session, name, tables.get(name, []), scopes[name])
+    return changed
+
+
+def _scopes(location_id: str) -> dict[str, Any]:
     group_ids = select(ModifierGroup.id).where(ModifierGroup.location_id == location_id)
     item_ids = select(MenuItem.id).where(MenuItem.location_id == location_id)
     modifier_ids = select(Modifier.id).where(Modifier.group_id.in_(group_ids))
@@ -155,10 +175,10 @@ def apply_bootstrap(session: Session, payload: dict[str, Any]) -> dict[str, int]
         "menu_item": MenuItem.location_id == location_id,
         "dining_table": DiningTable.location_id == location_id,
         "menu_category_schedule": MenuCategorySchedule.location_id == location_id,
+        "kitchen_station": KitchenStation.location_id == location_id,
+        "kitchen_station_category": KitchenStationCategory.location_id == location_id,
     }
-    for name in MIRRORED_DELETES:
-        changed[name] += _drop_missing(session, name, tables.get(name, []), scopes[name])
-    return changed
+    return scopes
 
 
 def apply_upstream_events(session: Session, events: list[dict[str, Any]]) -> dict[str, int]:

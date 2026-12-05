@@ -11,6 +11,7 @@ from .crm import Customer
 from .delivery import Delivery
 from .event import Event, SyncCounter
 from .hub import HubKey, HubState, HubUpstreamEvent
+from .kitchen import KitchenStation, KitchenStationCategory
 from .loyalty import LoyaltyLedger
 from .marketing import Campaign, CampaignDelivery
 from .menu_schedule import MenuCategorySchedule
@@ -38,6 +39,8 @@ __all__ = [
     "HubKey",
     "HubState",
     "HubUpstreamEvent",
+    "KitchenStation",
+    "KitchenStationCategory",
     "Location",
     "LoyaltyLedger",
     "MenuCategorySchedule",

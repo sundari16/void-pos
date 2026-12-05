@@ -1,7 +1,7 @@
 """hub mode: per-venue hub keys (upstream) and the replica's bookkeeping (hub)
 
 Revision ID: d7a3f1b9c5e2
-Revises: c4e8a2f6b0d9
+Revises: 4f24b4abf55a
 Create Date: 2026-12-05 16:00:00.000000
 
 Additive: three new tables. hub_key holds only the hash of each key; hub_state and
@@ -15,7 +15,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision: str = "d7a3f1b9c5e2"
-down_revision: Union[str, None] = "c4e8a2f6b0d9"
+down_revision: Union[str, None] = "4f24b4abf55a"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
