@@ -283,3 +283,20 @@ def test_root_line_walks_any_depth() -> None:
     a, b, d = (OrderLine(id=x) for x in "abd")
     b.parent_line_id, d.parent_line_id = "a", "b"
     assert root_line(d, {"a": a, "b": b, "d": d}) is a
+
+
+def test_cli_print_test_for_a_station(
+    ctx: Ctx, printers: dict[str, Fake], capsys: pytest.CaptureFixture[str]
+) -> None:
+    import argparse
+
+    from void_pos.cli import print_station_test
+
+    c, venue, s = ctx
+    _add(c, venue, "Grill", printer_host="grill.local")
+    args = argparse.Namespace(station="grill", location=None, font=None)
+    s.expire_all()
+    assert "Sent" in print_station_test(s, args)
+    assert b"GRILL" in bytes(printers["grill.local"].sent)
+    with pytest.raises(Exception, match="no station called Oven"):
+        print_station_test(s, argparse.Namespace(station="Oven", location=venue.location_id, font=None))
