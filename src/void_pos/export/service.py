@@ -58,6 +58,8 @@ from ..models import (
     Timesheet,
     XeroConnection,
 )
+from ..models.menu_schedule import MenuCategorySchedule
+from ..models.rostering import ClockEntryChange, PayRules, PublicHoliday, StaffPayRate
 
 CSV_ENTITIES = ("menu_items", "orders", "order_lines", "payments", "customers", "loyalty_ledger")
 
@@ -91,6 +93,11 @@ EXPORTED_TABLES: dict[str, str] = {
     "campaign": "marketing.campaigns",
     "campaign_delivery": "marketing.deliveries",
     "social_post": "social_posts",
+    "clock_entry_change": "clock_entry_changes",
+    "pay_rules": "pay.rules",
+    "public_holiday": "pay.public_holidays",
+    "staff_pay_rate": "pay.staff_rates",
+    "menu_category_schedule": "menu.category_hours",
     "event": "events",
 }
 
@@ -198,6 +205,13 @@ def export_location(
         else []
     )
     social_posts = _all(session, SocialPostRecord, SocialPostRecord.location_id == location_id)
+    clock_changes = _all(session, ClockEntryChange, ClockEntryChange.location_id == location_id)
+    pay_rules = _all(session, PayRules, PayRules.location_id == location_id)
+    holidays = _all(session, PublicHoliday, PublicHoliday.location_id == location_id)
+    pay_rates = _all(session, StaffPayRate, StaffPayRate.location_id == location_id)
+    category_hours = _all(
+        session, MenuCategorySchedule, MenuCategorySchedule.location_id == location_id
+    )
     requests = _all(session, FeatureRequest)
     votes = _all(session, FeatureRequestVote)
     events = (
@@ -260,6 +274,7 @@ def export_location(
             "modifier_groups": [_modifier_group(g) for g in groups],
             "modifiers": [_modifier(m) for m in modifiers],
             "item_modifier_groups": [_dump(link) for link in group_links],
+            "category_hours": [_dump(r) for r in category_hours],
         },
         "customers": [
             {**_customer(c), "loyalty_balance": balances.get(c.id, 0)} for c in customers
@@ -279,6 +294,13 @@ def export_location(
         "rostered_shifts": [_dump(r) for r in shifts],
         "clock_entries": [_dump(r) for r in clock_entries],
         "timesheets": [_dump(r) for r in timesheets],
+        "clock_entry_changes": [_dump(r) for r in clock_changes],
+        # Pay settings: percentages and hourly rates the owner entered, and their holidays.
+        "pay": {
+            "rules": [_dump(r) for r in pay_rules],
+            "public_holidays": [_dump(r) for r in holidays],
+            "staff_rates": [_dump(r) for r in pay_rates],
+        },
         "deliveries": [_dump(r) for r in deliveries],
         "delivery_app_orders": [_dump(r) for r in app_orders],
         # The Xero link, without the token that lets anyone act as the venue in Xero.
