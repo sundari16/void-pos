@@ -43,3 +43,9 @@ order.
 ## From the command line
 
 `void-pos print-test --station Grill` sends a test page to that station's printer.
+
+## Online, QR and delivery-app orders
+
+Orders from a table's QR code and orders from delivery apps print the same way: one ticket per
+station. A delivery-app ticket is headed "ONLINE". With no stations set up they print on the
+single kitchen printer as before.

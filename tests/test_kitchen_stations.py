@@ -300,3 +300,65 @@ def test_cli_print_test_for_a_station(
     assert b"GRILL" in bytes(printers["grill.local"].sent)
     with pytest.raises(Exception, match="no station called Oven"):
         print_station_test(s, argparse.Namespace(station="Oven", location=venue.location_id, font=None))
+
+
+def test_a_qr_table_order_prints_per_station(printers: dict[str, Fake]) -> None:
+    engine = make_engine()
+    with Session(engine) as s:
+        venue = seed_venue(s)
+    with api(engine) as c:
+        _setup(c, venue)
+        table = c.post(
+            f"/admin/locations/{venue.location_id}/tables", json={"label": "5"}, headers=_admin()
+        ).json()
+        lines = [
+            {
+                "id": new_ulid(), "menu_item_id": venue.item_id, "quantity": 1,
+                "name_snapshot": name, "unit_price_cents": 900, "category_snapshot": category,
+            }
+            for name, category in (("Masala Dosa", "Mains"), ("Mango Lassi", "Drinks"))
+        ]
+        r = c.post(
+            f"/online/locations/{venue.location_id}/orders",
+            json={
+                "order_id": new_ulid(),
+                "customer": {"name": "Ada", "phone": "+61400000001"},
+                "fulfillment": "dine_in",
+                "table_id": table["id"],
+                "lines": lines,
+            },
+        )
+        assert r.status_code == 200, r.text
+    grill, bar = bytes(printers["grill.local"].sent), bytes(printers["bar.local"].sent)
+    assert b"Masala Dosa" in grill and b"Lassi" not in grill and b"Table 5" in grill
+    assert b"Mango Lassi" in bar and b"Masala Dosa" not in bar
+
+
+def test_an_aggregator_order_prints_per_station(printers: dict[str, Fake]) -> None:
+    secret = "aggregator-webhook-secret-for-the-test-suite"
+    engine = make_engine()
+    with Session(engine) as s:
+        venue = seed_venue(s)
+    with api(engine, aggregator_secret=secret) as c:
+        _setup(c, venue)
+        payload = {
+            "id": "MOCK-2001",
+            "display_id": "MCK-1",
+            "fulfillment": "delivery",
+            "payment_ref": "pi_mock",
+            "items": [
+                {"name": "Masala Dosa", "quantity": 1, "unit_price_cents": 1850, "category": "Mains",
+                 "modifiers": [{"name": "Extra hot", "unit_price_cents": 0}]},
+                {"name": "Mango Lassi", "quantity": 2, "unit_price_cents": 600, "category": "Drinks"},
+            ],
+        }
+        r = c.post(
+            f"/aggregators/mock/locations/{venue.location_id}/orders",
+            json=payload,
+            headers={"X-Void-Aggregator-Secret": secret},
+        )
+        assert r.status_code == 200, r.text
+    grill, bar = bytes(printers["grill.local"].sent), bytes(printers["bar.local"].sent)
+    assert b"ONLINE" in grill and b"GRILL" in grill and b"Extra hot" in grill
+    assert b"Lassi" not in grill
+    assert b"ONLINE" in bar and b"BAR" in bar and b"Mango Lassi" in bar and b"Dosa" not in bar
