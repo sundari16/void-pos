@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { friendlyError } from "@/lib/commands";
 import { formatCents } from "@/lib/money";
+import { AppBadge } from "./AppBadge";
 import type { OrderSummary } from "@/lib/types";
 
 /** The location's open and sent orders, newest first; tap one to carry on with it. */
@@ -64,8 +65,13 @@ export function OpenOrders({
                 >
                   <span>
                     <span className="font-semibold">
-                      {o.table_label ? `Table ${o.table_label}` : o.fulfillment.replace("_", "-")}
+                      {o.delivery_app
+                        ? o.delivery_app.code
+                        : o.table_label
+                          ? `Table ${o.table_label}`
+                          : o.fulfillment.replace("_", "-")}
                     </span>{" "}
+                    <AppBadge app={o.delivery_app} />{" "}
                     <span className="text-muted">#{o.order_number}</span>
                     <span className="block text-xs text-muted">
                       {new Date(o.created_at).toLocaleTimeString([], {

@@ -62,7 +62,13 @@ export function OrderDialog({
               {order.state}
             </Badge>
             <span className="capitalize text-muted">{order.fulfillment.replace(/_/g, " ")}</span>
-            {order.table_label && <span className="text-muted">· Table {order.table_label}</span>}
+            {order.delivery_app ? (
+              <span className="font-medium">
+                {order.delivery_app.label} · order {order.delivery_app.code}
+              </span>
+            ) : (
+              order.table_label && <span className="text-muted">· Table {order.table_label}</span>
+            )}
             <span className="text-muted">· {formatDateTime(order.created_at, timezone)}</span>
           </div>
 

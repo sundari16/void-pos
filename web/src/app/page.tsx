@@ -7,6 +7,14 @@ import { groupsFor, localClock, type ChosenModifier } from "@/lib/menu";
 import { formatCents } from "@/lib/money";
 import { providerLabel, type PayMethod } from "@/lib/payments";
 import {
+  orderHeading,
+  payFields,
+  placeFields,
+  platformLabel,
+  type DeliveryAppDraft,
+} from "@/lib/deliveryApp";
+import { checkDeliveryCode } from "@/lib/deliveryAppApi";
+import {
   draftItemFrom,
   orderLineCount,
   orderTotalCents,
@@ -39,6 +47,7 @@ import type {
 } from "@/lib/types";
 import { ulid } from "@/lib/ulid";
 import { AdjustPanel, type NewAdjustment } from "@/components/AdjustPanel";
+import { DeliveryAppStart } from "@/components/DeliveryAppStart";
 import { ItemDialog } from "@/components/ItemDialog";
 import { MenuGrid } from "@/components/MenuGrid";
 import { OpenOrders } from "@/components/OpenOrders";
@@ -106,6 +115,8 @@ export default function PosPage() {
   const [fulfillment, setFulfillment] = useState<string>("dine_in");
   const [table, setTable] = useState("");
   const [dialogItem, setDialogItem] = useState<TillMenuItem | null>(null);
+  // An order keyed in from a delivery app's own tablet: settled as paid by that app.
+  const [appOrder, setAppOrder] = useState<DeliveryAppDraft | null>(null);
 
   const [placed, setPlaced] = useState<Placed | null>(null);
   const [busy, setBusy] = useState<Busy>(null);
@@ -281,6 +292,7 @@ export default function PosPage() {
           channel: "pos",
           fulfillment,
           table_label: fulfillment === "dine_in" && table.trim() ? table.trim() : null,
+          ...(appOrder ? placeFields(appOrder) : {}),
           lines: toLineIns(draft),
         }),
         (body) => api.placeOrder(till.token, body),
@@ -293,6 +305,42 @@ export default function PosPage() {
       );
       setPlaced({ order: placedOrder });
       setDraft([]);
+      if (appOrder) await settleApp(placedOrder, appOrder);
+    } catch (err) {
+      failed(err);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** A delivery-app order: paid by the app (no cash or card), then to the kitchen. */
+  async function settleApp(target: OrderResponse, app: DeliveryAppDraft) {
+    if (!till) return;
+    setBusy("pay");
+    setActionError(null);
+    try {
+      const payment = await send(
+        pendingPay,
+        (): PayRequest => ({
+          ...command(),
+          payment_id: ulid(),
+          ...payFields(app, target.balance_cents),
+        }),
+        (body) => api.payOrder(till.token, target.id, body),
+      );
+      const delivery_app = {
+        platform: app.platform,
+        label: platformLabel(app.platform),
+        code: app.code,
+      };
+      update(target.id, (p) => ({
+        ...p,
+        order: { ...withPayment(p.order, payment), delivery_app },
+      }));
+      const kitchen = await send(pendingKitchen, command, (body) =>
+        api.sendToKitchen(till.token, target.id, body),
+      );
+      update(target.id, (p) => ({ ...p, order: withKitchen(p.order, kitchen), kitchen }));
     } catch (err) {
       failed(err);
     } finally {
@@ -547,6 +595,7 @@ export default function PosPage() {
     setActionError(null);
     setFulfillment("dine_in");
     setTable("");
+    setAppOrder(null);
   }
 
   function newOrder() {
@@ -608,6 +657,14 @@ export default function PosPage() {
             Tables
           </button>
           <ClockButton token={till.token} />
+          <DeliveryAppStart
+            value={appOrder}
+            onChange={setAppOrder}
+            disabled={busy !== null || order !== null || draft.length > 0 || unconfirmed}
+            check={(platform, code) =>
+              checkDeliveryCode(till.token, till.locationId, platform, code)
+            }
+          />
           <button
             onClick={() => setSoldOutMode((on) => !on)}
             aria-pressed={soldOutMode}
@@ -637,7 +694,7 @@ export default function PosPage() {
         <div className="flex max-h-[calc(100dvh-6rem)] flex-col rounded-2xl border border-border bg-surface">
           <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
             <h2 className="font-semibold">
-              {order?.table_label ? `Table ${order.table_label} ` : "Order "}
+              {order ? orderHeading(order) : appOrder ? platformLabel(appOrder.platform) : "Order"}{" "}
               <span className="text-muted">
                 #
                 {order?.order_number ?? pendingPlace.current?.order_number ?? till.nextOrderNumber}
@@ -647,7 +704,7 @@ export default function PosPage() {
               <StateBadge state={order.state} />
             ) : (
               <div className="flex items-center gap-2">
-                {fulfillment === "dine_in" && (
+                {!appOrder && fulfillment === "dine_in" && (
                   <input
                     value={table}
                     onChange={(e) => setTable(e.target.value.slice(0, 40))}
@@ -661,6 +718,7 @@ export default function PosPage() {
                   value={fulfillment}
                   onChange={(e) => setFulfillment(e.target.value)}
                   disabled={!editable}
+                  hidden={appOrder !== null}
                   className="rounded-md border border-border bg-background px-2 py-1 text-sm"
                   aria-label="Fulfillment"
                 >
@@ -835,11 +893,24 @@ export default function PosPage() {
                   </button>
                 )}
 
+                {appOrder && isUnsettled(order) && order.payments.length === 0 && (
+                  <button
+                    onClick={() => void settleApp(order, appOrder)}
+                    disabled={busy !== null}
+                    className="w-full rounded-xl bg-accent px-4 py-3 font-semibold text-white disabled:opacity-40"
+                  >
+                    Settle as paid by {platformLabel(appOrder.platform)} and send
+                  </button>
+                )}
                 {isUnsettled(order) && !pendingVoid.current && draft.length === 0 && (
                   <PaymentPanel
                     balanceCents={order.balance_cents}
                     busy={busy === "pay"}
-                    retryMethod={pendingPay.current?.method ?? null}
+                    retryMethod={
+                      pendingPay.current?.method === "delivery_app"
+                        ? null
+                        : (pendingPay.current?.method ?? null)
+                    }
                     onPay={(method, amount, ref, tip) => void pay(method, amount, ref, tip)}
                     onStripe={
                       stripeOn

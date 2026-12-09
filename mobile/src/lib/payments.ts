@@ -8,6 +8,10 @@ const LABELS: Record<string, string> = {
   cash: "Cash",
   external: "Card on terminal",
   stripe: "Card (Stripe)",
+  uber_eats: "Uber Eats",
+  doordash: "DoorDash",
+  menulog: "Menulog",
+  aggregator: "Delivery app",
 };
 
 /** A person-facing name for a payment provider as the API reports it. */
