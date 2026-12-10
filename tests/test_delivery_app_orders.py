@@ -67,6 +67,17 @@ def test_order_is_paid_by_the_platform_and_shows_it() -> None:
         assert kitchen[0]["delivery_app"]["label"] == "Uber Eats"
         assert kitchen[0]["customer_note"] == "Sam"
 
+        station = c.post(
+            f"/admin/locations/{venue.location_id}/kitchen-stations",
+            json={"name": "Curries"},
+            headers=auth(ADMIN_TOKEN),
+        ).json()
+        one_station = c.get(
+            f"/locations/{venue.location_id}/kitchen/stations/{station['id']}",
+            headers=auth(venue.token),
+        ).json()
+        assert one_station[0]["delivery_app"]["label"] == "Uber Eats"
+
         report = c.get(f"/reports/{venue.location_id}/closeout", headers=auth(venue.token)).json()
         assert report["payments_by_provider"] == {"uber_eats": got["total_cents"]}
         assert report["paid_sales_cents"] == got["total_cents"]
