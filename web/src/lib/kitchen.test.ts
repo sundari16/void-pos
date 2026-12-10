@@ -50,6 +50,13 @@ describe("destination", () => {
     expect(destination({ table_label: null, fulfillment: "pickup" })).toBe("Takeaway");
     expect(destination({ table_label: null, fulfillment: "delivery" })).toBe("Delivery");
   });
+
+  it("names a delivery-app order by the app's code, not as a table", () => {
+    const delivery_app = { platform: "uber_eats" as const, label: "Uber Eats", code: "TEST1" };
+    expect(destination({ table_label: "TEST1", fulfillment: "delivery", delivery_app })).toBe(
+      "Order TEST1",
+    );
+  });
 });
 
 describe("sourceLabel", () => {
