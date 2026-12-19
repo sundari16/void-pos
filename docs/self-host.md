@@ -336,7 +336,8 @@ For the full feature-by-feature pass, automated and on site, see
 [venue-e2e-test-plan.md](venue-e2e-test-plan.md).
 
 1. **Machine:** always on, on the same network as the tablets and printer, with a fixed
-   address (a DHCP reservation on the router). Power settings never sleep it.
+   address (a DHCP reservation on the router). Power settings never sleep it. On Windows,
+   also see [Windows venue machine](#windows-venue-machine).
 2. **Install:** `.env` filled in, `docker compose up -d --build`, and `docker compose ps`
    shows `db`, `api` and `web` healthy.
 3. **Venue:** `create-location`, then `import-menu` with the real menu and
@@ -360,6 +361,31 @@ For the full feature-by-feature pass, automated and on site, see
 8. **Backups:** a dump appears in `./backups`; copy it off the machine and set a habit (or a
    synced folder) for copying the nightly ones.
 9. **Fallback:** keep the venue's previous way of taking orders to hand for the first services.
+
+## Windows venue machine
+
+Docker Desktop runs inside a signed-in Windows session, so on a Windows machine the till is
+only as up as Docker Desktop. Set it up once:
+
+1. **Docker Desktop:** Settings, General, **Start Docker Desktop when you sign in** on.
+2. **Power:** on mains, never sleep, and closing the lid does nothing. Keep it plugged in and
+   in one place: moving it to another network changes its address and stops the tills.
+3. **Watchdog:** if Docker Desktop quits or crashes, `docker/till-watchdog.ps1` starts it
+   again within two minutes and the containers come back on their own. From the install
+   folder, in PowerShell as the venue's Windows user:
+
+   ```powershell
+   $script = Join-Path (Get-Location) 'docker\till-watchdog.ps1'
+   Register-ScheduledTask -TaskName 'Void POS till watchdog' `
+     -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME) `
+     -Action (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$script`"") `
+     -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1))
+   Start-ScheduledTask -TaskName 'Void POS till watchdog'
+   ```
+
+4. **Restarts:** after Windows restarts (updates usually do it overnight), nothing starts
+   until someone signs in to Windows. Sign in before service if the till doesn't load, and
+   set Windows Update's **Active hours** to cover service so it never restarts mid-service.
 
 ## Backups
 

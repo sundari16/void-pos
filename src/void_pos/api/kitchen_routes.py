@@ -11,6 +11,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
+from ..aggregators.manual import delivery_apps_for
 from ..commands import Command
 from ..printing import Rasterizer
 from ..stations import (
@@ -137,7 +138,9 @@ def read_station_kitchen(
 ) -> list[KitchenTicketOut]:
     """The kitchen screen for one station: only its lines."""
     principal.require_location(location_id)
-    return [KitchenTicketOut.of(t) for t in station_queue(session, location_id, station_id)]
+    tickets = station_queue(session, location_id, station_id)
+    apps = delivery_apps_for(session, [t.order.id for t in tickets])
+    return [KitchenTicketOut.of(t, apps.get(t.order.id)) for t in tickets]
 
 
 @router.post(

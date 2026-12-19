@@ -223,7 +223,9 @@ export default function BulkEditPage() {
               itemIds={chosen}
               categories={categories}
               busy={busy}
-              onReview={(op) => review(`Review: ${chosen.length} items`, [op])}
+              onReview={(op) =>
+                review(`Review: ${chosen.length} ${chosen.length === 1 ? "item" : "items"}`, [op])
+              }
             />
           )}
 
