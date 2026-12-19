@@ -54,3 +54,15 @@ class HubUpstreamEvent(Base):
     __tablename__ = "hub_upstream_event"
 
     event_id: Mapped[str] = mapped_column(String(26), primary_key=True)
+
+
+class HubDeviceCounter(Base):
+    """Hub side: where the upstream says a till's order numbering carries on. A hub holds
+    only the venue's recent orders, so its own highest order number for a till can be lower
+    than the upstream's; without this a till paired on the hub could be handed a number the
+    upstream already has. Only ever raised."""
+
+    __tablename__ = "hub_device_counter"
+
+    device_id: Mapped[str] = mapped_column(ForeignKey("device.id"), primary_key=True)
+    next_order_number: Mapped[int] = mapped_column(Integer, nullable=False)

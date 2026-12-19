@@ -46,12 +46,20 @@ class HubClient:
             detail = ""
             try:
                 detail = str(response.json().get("detail", ""))
-            except ValueError:
+            except (ValueError, AttributeError):
                 pass
             raise UpstreamRefused(
                 f"the upstream refused the hub (HTTP {response.status_code}): {detail}".rstrip(": ")
             )
-        body: dict[str, Any] = response.json()
+        # A sign-in page from the venue's router or a redirect is not the upstream answering.
+        try:
+            body = response.json() if response.status_code == 200 else None
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            raise UpstreamUnreachable(
+                f"the answer did not come from a Void POS server (HTTP {response.status_code})"
+            )
         return body
 
     def bootstrap(self, *, cursor: str | None) -> dict[str, Any]:

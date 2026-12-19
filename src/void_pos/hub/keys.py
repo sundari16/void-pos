@@ -4,6 +4,7 @@ database does not leak working keys; the key itself is shown once, when issued."
 
 from __future__ import annotations
 
+import hmac
 import secrets
 
 from sqlalchemy import select
@@ -51,8 +52,14 @@ def revoke_hub_key(session: Session, key_id: str) -> HubKey:
 
 
 def authenticate_hub_key(session: Session, key: str) -> HubKey | None:
-    row = session.scalars(select(HubKey).where(HubKey.key_hash == hash_secret(key))).first()
-    if row is None or row.revoked_at is not None:
+    """The key's row, or None when it is unknown or revoked. Checked on every call, so a
+    revoked key stops working at once. The key is found by its hash (it is 32 random bytes,
+    so the hash gives nothing away) and the hashes are then compared in constant time."""
+    presented = hash_secret(key)
+    row = session.scalars(select(HubKey).where(HubKey.key_hash == presented)).first()
+    if row is None or not hmac.compare_digest(row.key_hash, presented):
+        return None
+    if row.revoked_at is not None:
         return None
     row.last_used_at = utcnow()
     return row

@@ -1049,6 +1049,12 @@ def _hub_client() -> HubClient:
             "this server is not set up as a hub: set VOIDPOS_HUB_UPSTREAM_URL and VOIDPOS_HUB_KEY",
             code="hub_not_configured",
         )
+    if not settings.hub_upstream_url.lower().startswith("https://"):
+        print(
+            "warning: VOIDPOS_HUB_UPSTREAM_URL is not https, so the hub key and the venue's "
+            "data cross the network unencrypted",
+            file=sys.stderr,
+        )
     return HubClient(settings.hub_upstream_url, settings.hub_key.get_secret_value())
 
 
@@ -1103,7 +1109,7 @@ def run_hub_command_step(session: Session, client: HubClient, which: str) -> str
     pushed = hub_push(session, client)
     return (
         f"Pushed {pushed.sent} event(s): {pushed.applied} new, {pushed.duplicate} already "
-        f"there, {pushed.rejected} rejected."
+        f"there, {pushed.rejected} rejected, {pushed.other} settled differently upstream."
     )
 
 

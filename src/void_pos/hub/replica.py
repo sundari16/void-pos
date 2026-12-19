@@ -1,10 +1,16 @@
 """The hub side of hub mode: mirror the upstream's reference data for the venue, and fold
 in the events other tills recorded there.
 
-The reference data is a mirror: rows the upstream no longer has are removed here too, unless
-an order the hub took still points at them (then they stay, and the next refresh retries).
-A till's ``last_seq`` only ever moves forward, so a refresh in the middle of a busy service
-never hands a till a sequence number it has already used on the hub.
+The reference data is a mirror: rows the upstream no longer has are removed here too (an
+order line that pointed at a removed dish keeps its own snapshot of what was sold, exactly as
+on the upstream). Two things are not a plain copy:
+
+* **A till's sign-in.** A till paired upstream keeps working here with the token it has (the
+  hub is sent the token's hash). A till paired *on the hub* (the pairing screen is where a
+  till is told the hub's address) keeps that sign-in through later refreshes, until the
+  upstream revokes the till or pairs it again later.
+* **A till's counters.** Its last event number and next order number only ever move forward,
+  so a refresh in the middle of a busy service never hands a till a number it has used.
 """
 
 from __future__ import annotations
@@ -13,17 +19,19 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Date, DateTime, Numeric, Table, Time, select
+from sqlalchemy import Date, DateTime, Numeric, Table, Time, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..clock import as_aware
 from ..events import ingest_event
+from ..menu.history import remove_item_row, remove_modifier_row
 from ..models import (
     Base,
     Customer,
     Device,
     DiningTable,
+    HubDeviceCounter,
     HubUpstreamEvent,
     KitchenStation,
     KitchenStationCategory,
@@ -38,7 +46,7 @@ from ..models import (
     SyncCounter,
 )
 from ..models.catalog import ModifierModifierGroup
-from .upstream import TABLE_ORDER
+from .upstream import OMITTED_COLUMNS, TABLE_ORDER
 
 MODELS: dict[str, type[Base]] = {
     "org": Org,
@@ -72,8 +80,8 @@ MIRRORED_DELETES = (
 # Rows with a unique (location, category): the ones the upstream dropped go first, so a
 # category that moved to another row there does not collide with its old row here.
 DROP_BEFORE_UPSERT = ("menu_category_schedule", "kitchen_station_category")
-KEEP_LOCAL_MAX = {"device": ("last_seq",)}
 TIMESTAMPS = ("created_at", "updated_at")
+SIGN_IN = ("token_hash", "paired_at")
 
 
 def _coerce(column_type: Any, value: Any) -> Any:
@@ -90,39 +98,70 @@ def _coerce(column_type: Any, value: Any) -> Any:
     return value
 
 
+def _same(old: Any, new: Any) -> bool:
+    if isinstance(old, datetime) and isinstance(new, datetime):
+        return as_aware(old) == as_aware(new)  # SQLite hands stored times back without a zone
+    return bool(old == new)
+
+
 def _pk(table: Table, row: dict[str, Any]) -> tuple[Any, ...]:
     return tuple(row[c.name] for c in table.primary_key.columns)
+
+
+def _keeps_own_sign_in(existing: Device, values: dict[str, Any]) -> bool:
+    """A till paired on this hub more recently than upstream keeps the token it got here,
+    unless the upstream has revoked the till."""
+    if values.get("revoked_at") is not None or existing.paired_at is None:
+        return False
+    theirs = values.get("paired_at")
+    return theirs is None or as_aware(existing.paired_at) > theirs
 
 
 def _upsert(session: Session, name: str, rows: list[dict[str, Any]]) -> int:
     model = MODELS[name]
     table: Table = model.__table__  # type: ignore[assignment]
-    keep_max = KEEP_LOCAL_MAX.get(name, ())
+    # Never taken from the upstream, even if an older one sends them: a pairing code issued
+    # here stays valid, and last_seq only moves through apply_counters.
+    skip = TIMESTAMPS + OMITTED_COLUMNS.get(name, ())
     touched = 0
     for raw in rows:
         values = {
             c.name: _coerce(c.type, raw[c.name])
             for c in table.columns
-            if c.name in raw and c.name not in TIMESTAMPS
+            if c.name in raw and c.name not in skip
         }
         existing = session.get(model, _pk(table, values))
         if existing is None:
             session.add(model(**values))
             touched += 1
             continue
+        if isinstance(existing, Device) and _keeps_own_sign_in(existing, values):
+            values = {k: v for k, v in values.items() if k not in SIGN_IN}
+        changed = False
         for col, value in values.items():
-            if col in keep_max:
-                value = max(value or 0, getattr(existing, col) or 0)
-            if getattr(existing, col) != value:
+            if not _same(getattr(existing, col), value):
                 setattr(existing, col, value)
-                touched += 1
+                changed = True
+        touched += changed
     session.flush()
     return touched
 
 
+def _remove(session: Session, row: Any) -> None:
+    """Delete one mirrored row the way the upstream's own delete does: an order line that
+    points at a dish or a modifier lets go of it first (its snapshot stays)."""
+    if isinstance(row, MenuItem):
+        remove_item_row(session, row)
+    elif isinstance(row, Modifier):
+        remove_modifier_row(session, row)
+    else:
+        session.delete(row)
+        session.flush()
+
+
 def _drop_missing(session: Session, name: str, rows: list[dict[str, Any]], scope: Any) -> int:
-    """Remove this location's rows the upstream no longer lists. A row an order still points
-    at (a foreign key refuses the delete) is left for the next refresh."""
+    """Remove this location's rows the upstream no longer lists. A row something here still
+    points at (a foreign key refuses the delete) is left for the next refresh."""
     model = MODELS[name]
     table: Table = model.__table__  # type: ignore[assignment]
     keep = {_pk(table, r) for r in rows}
@@ -133,8 +172,7 @@ def _drop_missing(session: Session, name: str, rows: list[dict[str, Any]], scope
             continue
         try:
             with session.begin_nested():
-                session.delete(row)
-                session.flush()
+                _remove(session, row)
             removed += 1
         except IntegrityError:
             session.expire_all()
@@ -143,14 +181,16 @@ def _drop_missing(session: Session, name: str, rows: list[dict[str, Any]], scope
 
 def apply_bootstrap(session: Session, payload: dict[str, Any]) -> dict[str, int]:
     """Make the hub's reference data match ``payload["tables"]``. Returns rows changed per
-    table (including removals)."""
+    table (including removals). A table the payload does not carry at all (an older upstream)
+    is left alone rather than emptied."""
     tables: dict[str, list[dict[str, Any]]] = payload["tables"]
     location_id: str = payload["location_id"]
     changed: dict[str, int] = {}
     scopes = _scopes(location_id)
     early: dict[str, int] = {}
     for name in DROP_BEFORE_UPSERT:
-        early[name] = _drop_missing(session, name, tables.get(name, []), scopes[name])
+        if name in tables:
+            early[name] = _drop_missing(session, name, tables[name], scopes[name])
     for name in TABLE_ORDER:
         changed[name] = _upsert(session, name, tables.get(name, [])) + early.get(name, 0)
     if session.get(SyncCounter, location_id) is None:
@@ -158,8 +198,8 @@ def apply_bootstrap(session: Session, payload: dict[str, Any]) -> dict[str, int]
         session.flush()
 
     for name in MIRRORED_DELETES:
-        if name not in DROP_BEFORE_UPSERT:
-            changed[name] += _drop_missing(session, name, tables.get(name, []), scopes[name])
+        if name in tables and name not in DROP_BEFORE_UPSERT:
+            changed[name] += _drop_missing(session, name, tables[name], scopes[name])
     return changed
 
 
@@ -181,6 +221,33 @@ def _scopes(location_id: str) -> dict[str, Any]:
     return scopes
 
 
+def apply_counters(session: Session, counters: list[dict[str, Any]]) -> None:
+    """Take each till's numbering from the upstream, forwards only: the last event number it
+    used and the next order number it may use. The hub holds only recent orders, so these are
+    what stop it handing a till (at pairing, or when the till asks where it is up to) a number
+    the upstream already has."""
+    for counter in counters:
+        device = session.get(Device, counter["device_id"])
+        if device is None:
+            continue
+        # The same conditional UPDATE a sale uses, so the two can never undo each other.
+        session.execute(
+            update(Device)
+            .where(Device.id == device.id, Device.last_seq < counter["last_seq"])
+            .values(last_seq=counter["last_seq"])
+            .execution_options(synchronize_session=False)
+        )
+        session.expire(device, ["last_seq"])
+        row = session.get(HubDeviceCounter, device.id)
+        if row is None:
+            session.add(
+                HubDeviceCounter(device_id=device.id, next_order_number=counter["next_order_number"])
+            )
+        elif counter["next_order_number"] > row.next_order_number:
+            row.next_order_number = counter["next_order_number"]
+    session.flush()
+
+
 def apply_upstream_events(session: Session, events: list[dict[str, Any]]) -> dict[str, int]:
     """Fold events other tills recorded at the upstream into this hub, through the same
     ingest path as any till's write, and remember they came from upstream so they are not
@@ -194,4 +261,3 @@ def apply_upstream_events(session: Session, events: list[dict[str, Any]]) -> dic
         counts[result.status if result.status in counts else "other"] += 1
     session.flush()
     return counts
-

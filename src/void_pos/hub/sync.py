@@ -13,16 +13,17 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..clock import as_aware, utcnow
-from ..errors import InvalidRequest, VoidPosError
+from ..errors import Conflict, InvalidRequest, VoidPosError
 from ..models import Event, HubState, HubUpstreamEvent
 from ..models.hub import HUB_STATE_ID
 from ..sync import sequence_events
 from .client import HubClient
-from .replica import apply_bootstrap, apply_upstream_events
+from .replica import apply_bootstrap, apply_counters, apply_upstream_events
 
 PUSH_BATCH = 200
 PULL_BATCH = 200
@@ -39,7 +40,18 @@ def get_state(session: Session) -> HubState:
 
 
 def _short(exc: Exception) -> str:
-    return (exc.message if isinstance(exc, VoidPosError) else f"{type(exc).__name__}: {exc}")[:300]
+    """What went wrong, safe to store and show. A database error's own text quotes the row
+    it failed on, and a bootstrap row carries PIN and token hashes, so only its first line
+    (the constraint, not the values) is kept."""
+    if isinstance(exc, VoidPosError):
+        text = exc.message
+    elif isinstance(exc, SQLAlchemyError):
+        orig = getattr(exc, "orig", None)
+        first = (str(orig).splitlines() or [""])[0] if orig is not None else ""
+        text = f"{type(exc).__name__}: {first}".rstrip(": ")
+    else:
+        text = f"{type(exc).__name__}: {exc}"
+    return text[:300]
 
 
 @dataclass
@@ -56,15 +68,20 @@ def hub_pull(session: Session, client: HubClient, *, history_days: int = 2) -> P
     state = get_state(session)
     try:
         boot = client.bootstrap(cursor=state.bootstrap_digest)
+        if state.location_id is not None and boot["location_id"] != state.location_id:
+            raise Conflict(
+                "this box already holds another venue; a hub serves one venue, so give a "
+                "different venue's key a fresh database",
+                code="hub_other_venue",
+            )
         rows_changed = 0
         bootstrapped = False
         if not boot["unchanged"]:
             rows_changed = sum(apply_bootstrap(session, boot).values())
-            state.location_id = boot["location_id"]
             state.bootstrap_digest = boot["digest"]
             bootstrapped = True
-        elif state.location_id is None:
-            state.location_id = boot["location_id"]
+        state.location_id = boot["location_id"]
+        apply_counters(session, boot.get("counters", []))
         session.commit()
 
         since = (utcnow() - timedelta(days=history_days)).date().isoformat()
@@ -92,26 +109,42 @@ def hub_pull(session: Session, client: HubClient, *, history_days: int = 2) -> P
 
 @dataclass
 class PushReport:
-    sent: int
-    applied: int
-    duplicate: int
-    rejected: int
+    sent: int = 0
+    applied: int = 0
+    duplicate: int = 0
+    rejected: int = 0
+    # Recorded upstream, but its order was not there or had already moved on (the upstream
+    # settles those: see "Who settles a disagreement" in docs/hub-mode.md).
+    other: int = 0
+
+
+def _waiting(state: HubState) -> Any:
+    """This hub's own events not yet sent: past the cursor, and not ones that came from the
+    upstream in the first place."""
+    return (
+        Event.location_id == state.location_id,
+        Event.sync_seq > state.push_cursor,
+        ~exists().where(HubUpstreamEvent.event_id == Event.event_id),
+    )
 
 
 def _pending(session: Session, state: HubState, limit: int) -> list[Event]:
-    assert state.location_id is not None
-    return list(
-        session.scalars(
-            select(Event)
-            .where(
-                Event.location_id == state.location_id,
-                Event.sync_seq > state.push_cursor,
-                Event.event_id.not_in(select(HubUpstreamEvent.event_id)),
-            )
-            .order_by(Event.sync_seq)
-            .limit(limit)
-        ).all()
-    )
+    """The next batch to send, in the order this hub applied the events. The upstream sorts
+    each batch by ``(occurred_at, event_id)``; tills' clocks disagree, so a batch is cut
+    wherever that order would differ from ours (a payment stamped earlier than the order it
+    pays, say). Batch after batch, the upstream then applies everything in the hub's order."""
+    rows = session.scalars(
+        select(Event).where(*_waiting(state)).order_by(Event.sync_seq).limit(limit)
+    ).all()
+    batch: list[Event] = []
+    latest: tuple[Any, str] | None = None
+    for event in rows:
+        key = (as_aware(event.occurred_at), event.event_id)
+        if latest is not None and key < latest:
+            break
+        batch.append(event)
+        latest = key
+    return batch
 
 
 def _wire(event: Event) -> dict[str, Any]:
@@ -127,43 +160,47 @@ def _wire(event: Event) -> dict[str, Any]:
     }
 
 
-def hub_push(session: Session, client: HubClient) -> PushReport:
+def hub_push(session: Session, client: HubClient, *, batch_size: int = PUSH_BATCH) -> PushReport:
     """Send the events this hub took to the upstream, from a stored cursor. Resumable: the
-    cursor moves only after the upstream has answered for a batch, and the upstream treats a
-    repeat as a no-op, so a drop mid-batch costs nothing."""
+    cursor moves (and is committed) only after the upstream has answered for a batch, and
+    the upstream treats an event it already has as a no-op. So if the answer is lost, or
+    this process dies before the cursor is stored, the batch simply goes again: nothing is
+    lost and nothing is applied twice."""
     state = get_state(session)
     if state.location_id is None:
         raise InvalidRequest("this hub has not pulled yet: run hub-pull first", code="hub_not_pulled")
-    sent = applied = duplicate = rejected = 0
+    report = PushReport()
     try:
         sequence_events(session, state.location_id)
         session.commit()
         for _ in range(MAX_PAGES):
-            batch = _pending(session, state, PUSH_BATCH)
+            batch = _pending(session, state, batch_size)
             if not batch:
                 break
             acks = client.replicate([_wire(e) for e in batch])["acks"]
+            rejected = 0
             for ack in acks:
                 if ack["status"] == "applied":
-                    applied += 1
+                    report.applied += 1
                 elif ack["status"] == "duplicate":
-                    duplicate += 1
+                    report.duplicate += 1
                 elif ack["status"] == "rejected":
                     rejected += 1
                     state.last_rejection = (
                         f"{ack['event_id']}: {ack.get('code')} {ack.get('detail') or ''}"
                     )[:300]
-            sent += len(batch)
+                else:
+                    report.other += 1
+            report.sent += len(batch)
+            report.rejected += rejected
             state.push_cursor = batch[-1].sync_seq or state.push_cursor
             state.pushed_total += len(batch)
-            state.rejected_total += sum(1 for a in acks if a["status"] == "rejected")
+            state.rejected_total += rejected
             session.commit()
-            if len(batch) < PUSH_BATCH:
-                break
         state.last_push_at = utcnow()
         state.last_push_error = None
         session.commit()
-        return PushReport(sent, applied, duplicate, rejected)
+        return report
     except Exception as exc:
         session.rollback()
         state = get_state(session)
@@ -173,52 +210,46 @@ def hub_push(session: Session, client: HubClient) -> PushReport:
 
 
 def hub_status(session: Session) -> dict[str, Any]:
-    state = get_state(session)
+    """Last pull and push, the last error of each, and how many events wait to go upstream.
+    On a server that has never pulled (not a hub) it reads nothing else and writes nothing."""
+    state = session.get(HubState, HUB_STATE_ID)
     waiting = 0
-    if state.location_id is not None:
+    if state is not None and state.location_id is not None:
         sequence_events(session, state.location_id)
         waiting = int(
-            session.scalar(
-                select(func.count())
-                .select_from(Event)
-                .where(
-                    Event.location_id == state.location_id,
-                    Event.sync_seq > state.push_cursor,
-                    Event.event_id.not_in(select(HubUpstreamEvent.event_id)),
-                )
-            )
-            or 0
+            session.scalar(select(func.count()).select_from(Event).where(*_waiting(state))) or 0
         )
-    session.commit()
+        session.commit()
     return {
-        "location_id": state.location_id,
-        "last_pull_at": state.last_pull_at.isoformat() if state.last_pull_at else None,
-        "last_push_at": state.last_push_at.isoformat() if state.last_push_at else None,
-        "last_pull_error": state.last_pull_error,
-        "last_push_error": state.last_push_error,
+        "location_id": state.location_id if state else None,
+        "last_pull_at": state.last_pull_at.isoformat() if state and state.last_pull_at else None,
+        "last_push_at": state.last_push_at.isoformat() if state and state.last_push_at else None,
+        "last_pull_error": state.last_pull_error if state else None,
+        "last_push_error": state.last_push_error if state else None,
         "events_waiting": waiting,
-        "events_sent_total": state.pushed_total,
-        "events_rejected_total": state.rejected_total,
-        "last_rejection": state.last_rejection,
+        "events_sent_total": state.pushed_total if state else 0,
+        "events_rejected_total": state.rejected_total if state else 0,
+        "last_rejection": state.last_rejection if state else None,
     }
 
 
 def hub_sync_once(
     sessions: sessionmaker[Session], client: HubClient, *, history_days: int
 ) -> tuple[PullReport | None, PushReport | None]:
-    """One round: pull, then push. Each half is tried even when the other fails."""
+    """One round: pull, then push. Each half is tried even when the other fails, whatever
+    the failure: a refresh that trips on one bad row must not hold the venue's sales back."""
     pulled: PullReport | None = None
     pushed: PushReport | None = None
     first: Exception | None = None
     with sessions() as session:
         try:
             pulled = hub_pull(session, client, history_days=history_days)
-        except VoidPosError as exc:
+        except Exception as exc:  # noqa: BLE001 - the push below must still be tried
             first = exc
     with sessions() as session:
         try:
             pushed = hub_push(session, client)
-        except VoidPosError as exc:
+        except Exception as exc:  # noqa: BLE001 - raised below, once both halves have run
             first = first or exc
     if first is not None:
         raise first
@@ -236,9 +267,10 @@ def hub_loop(
     sleep: Callable[[float], None] = time.sleep,
     rounds: int | None = None,
 ) -> None:
-    """Sync every ``interval`` seconds; while the upstream is unreachable or refuses, double
-    the wait up to ``max_backoff`` and go back to ``interval`` after the first success.
-    ``rounds`` bounds the loop (tests); None runs until interrupted."""
+    """Sync every ``interval`` seconds; after a round that fails (the upstream unreachable
+    or refusing, or anything else), double the wait up to ``max_backoff`` and go back to
+    ``interval`` after the first success. Nothing but an interrupt stops the loop.
+    ``rounds`` bounds it (tests); None runs until interrupted."""
     wait = interval
     done = 0
     while rounds is None or done < rounds:
@@ -253,5 +285,8 @@ def hub_loop(
         except VoidPosError as exc:
             wait = min(max(wait * 2, interval), max_backoff)
             report(f"upstream not available ({exc.message}); trying again in {wait:.0f}s")
+        except Exception as exc:  # noqa: BLE001 - the loop must outlive any one bad round
+            wait = min(max(wait * 2, interval), max_backoff)
+            report(f"sync failed ({_short(exc)}); trying again in {wait:.0f}s")
         if rounds is None or done < rounds:
             sleep(wait)

@@ -3,9 +3,11 @@ with its own database, wired together through the test client as a fake HTTP tra
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +35,8 @@ from void_pos.api.deps import get_session
 from void_pos.cli import main
 from void_pos.clock import as_aware
 from void_pos.config import Settings, get_settings
+from void_pos.devices import issue_pairing_code, pair_device, revoke_device
+from void_pos.errors import Conflict
 from void_pos.hub import (
     HubClient,
     UpstreamRefused,
@@ -44,13 +48,18 @@ from void_pos.hub import (
     issue_hub_key,
     revoke_hub_key,
 )
+from void_pos.hub.upstream import TABLE_ORDER
 from void_pos.ids import new_ulid
+from void_pos.menu.history import remove_item_row
 from void_pos.models import (
     Base,
+    Customer,
     Device,
     DiningTable,
     Event,
+    HubDeviceCounter,
     HubKey,
+    HubState,
     KitchenStation,
     KitchenStationCategory,
     MenuCategorySchedule,
@@ -58,6 +67,8 @@ from void_pos.models import (
     Modifier,
     ModifierGroup,
     Order,
+    OrderLine,
+    Payment,
     Staff,
 )
 from void_pos.models.catalog import ModifierModifierGroup
@@ -65,6 +76,7 @@ from void_pos.staff import create_staff
 
 TILL2_TOKEN = "till-2-token-for-the-test-suite"
 MANAGER_PIN = "4821"
+DOSAS_CENTS = 2 * 1850  # what order_body rings up
 
 
 def _upstream_app(engine: Engine) -> FastAPI:
@@ -113,6 +125,37 @@ class _Rewrite(httpx.Client):
         return self._target.request(method, path, **kwargs)
 
 
+class _Spy(HubClient):
+    """The working client, remembering each batch it replicated."""
+
+    def __init__(self, up: TestClient, key: str) -> None:
+        super().__init__("http://upstream", key, http=_Rewrite(up))
+        self.batches: list[list[str]] = []
+
+    def replicate(self, events: list[dict[str, Any]]) -> dict[str, Any]:
+        self.batches.append([e["type"] for e in events])
+        return super().replicate(events)
+
+
+class _Flaky(_Spy):
+    """Fails one replicate call: before the batch leaves (``after_sending=False``), or after
+    the upstream has taken it but before its answer gets back."""
+
+    def __init__(self, up: TestClient, key: str, *, fail_on: int, after_sending: bool) -> None:
+        super().__init__(up, key)
+        self.fail_on = fail_on
+        self.after_sending = after_sending
+        self.calls = 0
+
+    def replicate(self, events: list[dict[str, Any]]) -> dict[str, Any]:
+        self.calls += 1
+        if self.calls == self.fail_on:
+            if self.after_sending:
+                super().replicate(events)
+            raise UpstreamUnreachable("the line dropped")
+        return super().replicate(events)
+
+
 @pytest.fixture
 def world() -> Iterator[World]:
     up_engine = make_engine()
@@ -147,9 +190,9 @@ def _pull(world: World) -> Any:
         return hub_pull(s, world.client)
 
 
-def _push(world: World) -> Any:
+def _push(world: World, client: HubClient | None = None, **kwargs: Any) -> Any:
     with Session(world.hub_engine) as s:
-        return hub_push(s, world.client)
+        return hub_push(s, client or world.client, **kwargs)
 
 
 def _status(world: World) -> dict[str, Any]:
@@ -160,6 +203,24 @@ def _status(world: World) -> dict[str, Any]:
 def _count(engine: Engine, model: Any) -> int:
     with Session(engine) as s:
         return int(s.scalar(select(func.count()).select_from(model)) or 0)
+
+
+def _wire(engine: Engine) -> list[dict[str, Any]]:
+    """Every event in a database, as it travels, in the order it arrived."""
+    with Session(engine) as s:
+        return [
+            {
+                "event_id": e.event_id,
+                "device_id": e.device_id,
+                "seq": e.seq,
+                "location_id": e.location_id,
+                "business_date": e.business_date.isoformat(),
+                "occurred_at": as_aware(e.occurred_at).isoformat(),
+                "type": e.type,
+                "payload": e.payload,
+            }
+            for e in s.scalars(select(Event).order_by(Event.received_at, Event.event_id))
+        ]
 
 
 @contextmanager
@@ -200,7 +261,12 @@ def test_only_a_hash_of_the_key_is_stored_and_it_can_be_revoked() -> None:
 
         gone = c.delete(f"/admin/hub-keys/{made.json()['id']}", headers=admin)
         assert gone.status_code == 200 and gone.json()["revoked_at"] is not None
+        # Revoked: refused on every call, whichever one.
         assert c.get("/hub/bootstrap", headers=auth(key)).status_code == 401
+        assert c.get("/hub/events", headers=auth(key)).status_code == 401
+        event = _placed(venue, seq=1)
+        refused = c.post("/hub/replicate", json={"events": [event]}, headers=auth(key))
+        assert (refused.status_code, refused.json()["code"]) == (401, "invalid_hub_key")
         assert c.delete(f"/admin/hub-keys/{made.json()['id']}", headers=admin).status_code == 200
         assert c.delete("/admin/hub-keys/nope", headers=admin).status_code == 404
         assert (
@@ -234,6 +300,7 @@ def test_bootstrap_needs_a_valid_key_and_refreshes_cheaply(world: World) -> None
         "location_id": world.venue.location_id,
         "digest": first["digest"],
         "generated_at": again["generated_at"],
+        "counters": first["counters"],
         "unchanged": True,
     }
     with Session(world.up_engine) as s:
@@ -243,6 +310,48 @@ def test_bootstrap_needs_a_valid_key_and_refreshes_cheaply(world: World) -> None
         "/hub/bootstrap", params={"cursor": first["digest"]}, headers=auth(world.key)
     ).json()
     assert changed["unchanged"] is False and changed["digest"] != first["digest"]
+
+
+def test_bootstrap_holds_hashes_only_no_pairing_codes_and_one_venue(world: World) -> None:
+    with Session(world.up_engine) as s:
+        other = seed_venue(s, location_name="Elsewhere", token="other-till-token-for-the-suite")
+        create_staff(s, location_id=other.location_id, name="Ravi", role="manager", pin="9135")
+        s.add(DiningTable(location_id=other.location_id, label="99"))
+        s.add(KitchenStation(location_id=other.location_id, name="Their grill"))
+        s.add(MenuCategorySchedule(location_id=other.location_id, category="Their lunch"))
+        s.add(Customer(org_id=other.org_id, location_id=other.location_id, name="Their regular"))
+        s.add(Customer(org_id=world.venue.org_id, location_id=world.venue.location_id, name="Ours"))
+        # A pairing code waiting to be used upstream: it is no business of the hub's.
+        issue_pairing_code(s, s.get(Device, world.till2_id), ttl=timedelta(minutes=15))  # type: ignore[arg-type]
+        s.commit()
+    boot = world.up.get("/hub/bootstrap", headers=auth(world.key)).json()
+    tables = boot["tables"]
+    assert set(tables) == set(TABLE_ORDER)
+
+    # One venue only, whatever the request says: the key decides, never a parameter.
+    asked = world.up.get(
+        "/hub/bootstrap", params={"location_id": other.location_id}, headers=auth(world.key)
+    ).json()
+    assert asked["location_id"] == world.venue.location_id and asked["digest"] == boot["digest"]
+    for name, rows in tables.items():
+        for row in rows:
+            if "location_id" in row and name != "customer":
+                assert row["location_id"] == world.venue.location_id, name
+    assert [o["id"] for o in tables["org"]] == [world.venue.org_id]
+    assert [c["name"] for c in tables["customer"]] == ["Ours"]
+    text = json.dumps(boot)
+    for theirs in (other.location_id, other.device_id, other.item_id, "Ravi", "Their"):
+        assert theirs not in text
+
+    # Hashes, never the secret itself; and no pairing codes at all.
+    for secret in (world.venue.token, TILL2_TOKEN, world.key):
+        assert secret not in text
+    assert all(s["pin_hash"].startswith("scrypt$") for s in tables["staff"])
+    assert all(len(d["token_hash"]) == 64 for d in tables["device"])
+    for device in tables["device"]:
+        assert not {"pairing_code_hash", "pairing_expires_at", "last_seq"} & set(device)
+    assert "pairing" not in text
+    assert {c["device_id"] for c in boot["counters"]} == {d["id"] for d in tables["device"]}
 
 
 def test_a_key_opens_one_venue_only(world: World) -> None:
@@ -258,23 +367,33 @@ def test_a_key_opens_one_venue_only(world: World) -> None:
     assert other.device_id not in mine_ids
     assert {i["location_id"] for i in mine["tables"]["menu_item"]} == {world.venue.location_id}
 
-    # Their hub can't push events claiming my venue, nor events of my till as theirs.
+    # Their hub can't push events claiming my venue, nor events of my till dressed as theirs:
+    # either refuses the whole batch, as /sync/push refuses a till's foreign events.
     event = _placed(world.venue, seq=1)
     refused = world.up.post("/hub/replicate", json={"events": [event]}, headers=auth(other_key))
     assert (refused.status_code, refused.json()["code"]) == (403, "foreign_event")
-    assert _count(world.up_engine, Event) == 0
     disguised = {**event, "location_id": other.location_id}
-    acks = world.up.post(
+    refused = world.up.post(
         "/hub/replicate", json={"events": [disguised]}, headers=auth(other_key)
-    ).json()["acks"]
-    assert (acks[0]["status"], acks[0]["code"]) == ("rejected", "location_mismatch")
+    )
+    assert (refused.status_code, refused.json()["code"]) == (403, "foreign_event")
+    # One foreign event refuses its whole batch, the good event beside it included.
+    theirs_ok = _placed(other, seq=1)
+    refused = world.up.post(
+        "/hub/replicate", json={"events": [theirs_ok, event]}, headers=auth(other_key)
+    )
+    assert refused.status_code == 403
     assert _count(world.up_engine, Event) == 0
     # And their hub can't read my events.
+    world.up.post("/hub/replicate", json={"events": [event]}, headers=auth(world.key))
+    assert _count(world.up_engine, Event) == 1
     page = world.up.get("/hub/events", headers=auth(other_key)).json()
     assert page["events"] == []
 
 
-def _placed(venue: Venue, *, seq: int, device_id: str | None = None) -> dict[str, Any]:
+def _placed(
+    venue: Venue, *, seq: int, device_id: str | None = None, order_number: int | None = None
+) -> dict[str, Any]:
     return {
         "event_id": new_ulid(),
         "device_id": device_id or venue.device_id,
@@ -285,7 +404,7 @@ def _placed(venue: Venue, *, seq: int, device_id: str | None = None) -> dict[str
         "type": "order.placed",
         "payload": {
             "order_id": new_ulid(),
-            "order_number": 1000 + seq,
+            "order_number": order_number or 1000 + seq,
             "channel": "pos",
             "fulfillment": "pickup",
             "lines": [
@@ -297,6 +416,22 @@ def _placed(venue: Venue, *, seq: int, device_id: str | None = None) -> dict[str
                     "unit_price_cents": 1850,
                 }
             ],
+        },
+    }
+
+
+def _paid(placed: dict[str, Any], *, seq: int, device_id: str, at: str) -> dict[str, Any]:
+    return {
+        "event_id": new_ulid(),
+        "device_id": device_id,
+        "seq": seq,
+        "location_id": placed["location_id"],
+        "business_date": placed["business_date"],
+        "occurred_at": at,
+        "type": "order.paid",
+        "payload": {
+            "order_id": placed["payload"]["order_id"],
+            "payment": {"id": new_ulid(), "provider": "cash", "amount_cents": 1850},
         },
     }
 
@@ -319,6 +454,48 @@ def test_replicate_is_idempotent_and_a_revoked_key_is_refused(world: World) -> N
         s.commit()
     refused = world.up.post("/hub/replicate", json={"events": events}, headers=auth(world.key))
     assert (refused.status_code, refused.json()["code"]) == (401, "invalid_hub_key")
+
+
+def test_replicate_keeps_the_rules_a_tills_own_push_has(world: World) -> None:
+    """Canonical order inside a batch, per-till sequence and order-number rules, and one
+    bad event rejected without failing the rest."""
+    placed = _placed(world.venue, seq=1)
+    paid = _paid(placed, seq=1, device_id=world.till2_id, at="2026-11-15T10:00:09+00:00")
+    out_of_range = _placed(world.venue, seq=2, order_number=5000)
+    stranger = _placed(world.venue, seq=1, device_id=new_ulid())
+    # Sent payment first: the upstream sorts the batch, so the order is there to be paid.
+    batch = [paid, out_of_range, stranger, placed]
+    acks = {
+        a["event_id"]: a
+        for a in world.up.post(
+            "/hub/replicate", json={"events": batch}, headers=auth(world.key)
+        ).json()["acks"]
+    }
+    assert acks[placed["event_id"]]["status"] == "applied"
+    assert acks[paid["event_id"]]["status"] == "applied"
+    assert acks[out_of_range["event_id"]]["code"] == "order_number_out_of_range"
+    assert acks[stranger["event_id"]]["code"] == "unknown_device"
+    with Session(world.up_engine) as s:
+        assert s.get(Order, placed["payload"]["order_id"]).state == "paid"  # type: ignore[union-attr]
+        # Each till's counter moved to its own last event, and only forwards.
+        assert s.get(Device, world.venue.device_id).last_seq == 1  # type: ignore[union-attr]
+        assert s.get(Device, world.till2_id).last_seq == 1  # type: ignore[union-attr]
+    assert _count(world.up_engine, Event) == 2
+
+
+def test_the_events_cursor_steps_past_history_the_hub_did_not_ask_for(world: World) -> None:
+    old = [_placed(world.venue, seq=n) for n in (1, 2, 3)]
+    world.up.post("/hub/replicate", json={"events": old}, headers=auth(world.key))
+    page = world.up.get(
+        "/hub/events", params={"since": "2026-12-01"}, headers=auth(world.key)
+    ).json()
+    assert page == {"events": [], "next_cursor": "3", "has_more": False}
+    everything = world.up.get("/hub/events", params={"limit": 2}, headers=auth(world.key)).json()
+    assert [e["seq"] for e in everything["events"]] == [1, 2] and everything["has_more"] is True
+    rest = world.up.get(
+        "/hub/events", params={"cursor": everything["next_cursor"]}, headers=auth(world.key)
+    ).json()
+    assert [e["seq"] for e in rest["events"]] == [3] and rest["next_cursor"] == "3"
 
 
 # --- hub: pull -----------------------------------------------------------------------
@@ -346,10 +523,33 @@ def test_first_pull_bootstraps_the_hub_and_a_refresh_follows_upstream_edits(worl
         s.delete(s.scalars(select(DiningTable)).one())
         s.delete(s.scalars(select(ModifierModifierGroup)).one())
         s.commit()
-    _pull(world)
+    changed = _pull(world)
+    assert changed.bootstrapped is True and changed.rows_changed == 3
     with Session(hub) as s:
         assert s.get(MenuItem, world.venue.item_id).name == "Ghee Roast Dosa"  # type: ignore[union-attr]
     assert _count(hub, DiningTable) == 0 and _count(hub, ModifierModifierGroup) == 0
+
+
+def test_the_till_reads_the_same_menu_from_the_hub_as_from_the_upstream(world: World) -> None:
+    """Items, modifier groups with the groups nested under a modifier, and category hours."""
+    with Session(world.up_engine) as s:
+        schedule = s.scalars(select(MenuCategorySchedule)).one()
+        schedule.weekdays = 0b0011111
+        s.commit()
+    _pull(world)
+    path = f"/locations/{world.venue.location_id}/menu"
+    with api(world.up_engine) as c:
+        upstream = c.get(path, headers=auth(world.venue.token))
+        assert upstream.status_code == 200, upstream.text
+    with _till_on_hub(world) as (c, _):
+        on_hub = c.get(path, headers=auth(world.venue.token))
+        assert on_hub.status_code == 200, on_hub.text
+        tables = c.get(
+            f"/admin/locations/{world.venue.location_id}/tables", headers=auth(ADMIN_TOKEN)
+        ).json()
+    assert on_hub.json() == upstream.json()
+    assert "Heat level" in on_hub.text and "Spice" in on_hub.text
+    assert [t["label"] for t in tables] == ["7"]
 
 
 def test_kitchen_stations_follow_the_upstream(world: World) -> None:
@@ -387,6 +587,20 @@ def test_kitchen_stations_follow_the_upstream(world: World) -> None:
         assert s.scalars(select(KitchenStationCategory)).one().id == new_id
 
 
+def test_a_dish_removed_upstream_leaves_the_hub_even_after_it_was_sold_there(world: World) -> None:
+    _pull(world)
+    sold = _sell_on_hub(world)
+    with Session(world.up_engine) as s:
+        remove_item_row(s, s.get(MenuItem, world.venue.item_id))  # type: ignore[arg-type]
+        s.commit()
+    _pull(world)
+    with Session(world.hub_engine) as s:
+        assert s.get(MenuItem, world.venue.item_id) is None  # no longer on the hub's menu
+        lines = s.scalars(select(OrderLine).where(OrderLine.order_id == sold.paid)).all()
+        dosa = next(line for line in lines if line.parent_line_id is None)
+        assert dosa.menu_item_id is None and dosa.name_snapshot == "Masala Dosa"
+
+
 def test_a_refresh_never_moves_a_tills_sequence_backwards(world: World) -> None:
     _pull(world)
     with _till_on_hub(world) as (c, _):
@@ -398,6 +612,43 @@ def test_a_refresh_never_moves_a_tills_sequence_backwards(world: World) -> None:
     _pull(world)
     with Session(world.hub_engine) as s:
         assert s.get(Device, world.venue.device_id).last_seq == 1  # type: ignore[union-attr]
+
+
+def test_a_till_is_never_handed_numbers_the_upstream_already_has(world: World) -> None:
+    """The hub only holds recent orders. A till that sold upstream weeks ago and is then
+    paired on the hub (or asks it where it is up to) must still carry on past those numbers,
+    or the upstream would reject every sale that reused one."""
+    weeks_ago = [_placed(world.venue, seq=n) for n in range(1, 8)]  # numbers 1001-1007
+    with api(world.up_engine) as c:
+        pushed = c.post("/sync/push", json={"events": weeks_ago}, headers=auth(world.venue.token))
+        assert {a["status"] for a in pushed.json()["acks"]} == {"applied"}
+
+    report = _pull(world)
+    assert report.events_seen == 0 and _count(world.hub_engine, Order) == 0  # too old to copy
+    with _till_on_hub(world) as (c, _):
+        me = c.get("/devices/me", headers=auth(world.venue.token)).json()
+        assert (me["device"]["last_seq"], me["next_order_number"]) == (7, 1008)
+        other = c.get("/devices/me", headers=auth(TILL2_TOKEN)).json()
+        assert (other["device"]["last_seq"], other["next_order_number"]) == (0, 2000)
+
+    # More upstream since: a refresh with nothing else changed still brings the numbers.
+    with api(world.up_engine) as c:
+        c.post("/sync/push", json={"events": [_placed(world.venue, seq=8)]}, headers=auth(world.venue.token))
+    assert _pull(world).bootstrapped is False
+    with _till_on_hub(world) as (c, _):
+        me = c.get("/devices/me", headers=auth(world.venue.token)).json()
+        assert (me["device"]["last_seq"], me["next_order_number"]) == (8, 1009)
+        # Pairing the till on the hub starts it from the same place.
+        code = c.post(
+            f"/admin/devices/{world.venue.device_id}/pairing-code", headers=auth(ADMIN_TOKEN)
+        ).json()["pairing_code"]
+        paired = c.post("/devices/pair", json={"pairing_code": code}).json()
+        assert (paired["device"]["last_seq"], paired["next_order_number"]) == (8, 1009)
+        # And the sale it then makes is one the upstream takes.
+        sale = order_body(world.venue, seq=9, order_number=paired["next_order_number"])
+        assert c.post("/orders", json=sale, headers=auth(paired["token"])).status_code == 200
+    report = _push(world)
+    assert (report.sent, report.applied, report.rejected) == (1, 1, 0)
 
 
 def test_the_hub_catches_up_with_other_tills_and_does_not_send_those_back(world: World) -> None:
@@ -415,114 +666,268 @@ def test_the_hub_catches_up_with_other_tills_and_does_not_send_those_back(world:
     assert _push(world).sent == 0
 
 
+def test_a_box_serves_one_venue_and_refuses_a_second_venues_key(world: World) -> None:
+    _pull(world)
+    with Session(world.up_engine) as s:
+        other = seed_venue(s, location_name="Elsewhere", token="other-till-token-for-the-suite")
+        _, other_key = issue_hub_key(s, location_id=other.location_id, name="Other box")
+        s.commit()
+    with Session(world.hub_engine) as s, pytest.raises(Conflict, match="another venue"):
+        hub_pull(s, _client(world.up, other_key))
+    with Session(world.hub_engine) as s:
+        assert s.get(Device, other.device_id) is None
+    status = _status(world)
+    assert status["location_id"] == world.venue.location_id
+    assert "another venue" in str(status["last_pull_error"])
+
+
+# --- hub: tills signing in -------------------------------------------------------------
+
+
+def _pair_on_hub(c: TestClient, device_id: str) -> str:
+    """Pair a till on the hub with a code issued on the hub; returns its token."""
+    code = c.post(f"/admin/devices/{device_id}/pairing-code", headers=auth(ADMIN_TOKEN))
+    assert code.status_code == 200, code.text
+    paired = c.post("/devices/pair", json={"pairing_code": code.json()["pairing_code"]})
+    assert paired.status_code == 200, paired.text
+    return str(paired.json()["token"])
+
+
+def _signed_in(c: TestClient, token: str) -> bool:
+    return c.get("/devices/me", headers=auth(token)).status_code == 200
+
+
+def test_a_till_paired_on_the_hub_stays_signed_in_until_the_upstream_revokes_it(
+    world: World,
+) -> None:
+    """A till is told the hub's address on its pairing screen, so it pairs on the hub. That
+    sign-in must outlive every later refresh of the hub's reference data."""
+    _pull(world)
+    with _till_on_hub(world) as (c, _):
+        assert _signed_in(c, TILL2_TOKEN)  # the token it got upstream works here as it is
+        hub_token = _pair_on_hub(c, world.till2_id)
+        assert _signed_in(c, hub_token)
+        assert not _signed_in(c, TILL2_TOKEN)  # pairing replaces a till's token, as always
+
+    with Session(world.up_engine) as s:  # anything changes upstream: a full refresh
+        s.get(MenuItem, world.venue.item_id).name = "Ghee Roast Dosa"  # type: ignore[union-attr]
+        s.get(Device, world.till2_id).name = "Bar till"  # type: ignore[union-attr]
+        s.commit()
+    assert _pull(world).bootstrapped is True
+    with _till_on_hub(world) as (c, _):
+        assert _signed_in(c, hub_token) and not _signed_in(c, TILL2_TOKEN)
+        me = c.get("/devices/me", headers=auth(hub_token)).json()
+        assert me["device"]["name"] == "Bar till"  # the rest of the till's record still follows
+        sale = order_body(world.venue, seq=1, order_number=2000)
+        assert c.post("/orders", json=sale, headers=auth(hub_token)).status_code == 200
+    assert _push(world).applied == 1
+
+    with Session(world.up_engine) as s:  # the owner cuts the till off upstream
+        revoke_device(s, world.till2_id)
+        s.commit()
+    _pull(world)
+    with _till_on_hub(world) as (c, _):
+        assert not _signed_in(c, hub_token)
+        assert _signed_in(c, world.venue.token)  # the other till is untouched
+        refused = c.post(f"/admin/devices/{world.till2_id}/pairing-code", headers=auth(ADMIN_TOKEN))
+        assert (refused.status_code, refused.json()["code"]) == (409, "device_revoked")
+
+
+def test_a_later_pairing_upstream_replaces_the_one_made_on_the_hub(world: World) -> None:
+    _pull(world)
+    with _till_on_hub(world) as (c, _):
+        hub_token = _pair_on_hub(c, world.till2_id)
+    with Session(world.up_engine) as s:
+        code = issue_pairing_code(s, s.get(Device, world.till2_id), ttl=timedelta(minutes=15))  # type: ignore[arg-type]
+        _, upstream_token = pair_device(s, code.code)
+        s.commit()
+    _pull(world)
+    with _till_on_hub(world) as (c, _):
+        assert _signed_in(c, upstream_token) and not _signed_in(c, hub_token)
+
+
+def test_a_pairing_code_issued_on_the_hub_survives_a_refresh_and_works_once(world: World) -> None:
+    _pull(world)
+    with _till_on_hub(world) as (c, _):
+        code = c.post(
+            f"/admin/devices/{world.till2_id}/pairing-code", headers=auth(ADMIN_TOKEN)
+        ).json()["pairing_code"]
+    with Session(world.up_engine) as s:
+        s.get(Device, world.till2_id).name = "Bar till"  # type: ignore[union-attr]
+        s.commit()
+    assert _pull(world).bootstrapped is True
+    with _till_on_hub(world) as (c, _):
+        assert c.post("/devices/pair", json={"pairing_code": code}).status_code == 200
+        again = c.post("/devices/pair", json={"pairing_code": code})
+        assert (again.status_code, again.json()["code"]) == (401, "invalid_pairing_code")
+    # A code issued upstream is the upstream's: the hub was never sent it.
+    with Session(world.up_engine) as s:
+        theirs = issue_pairing_code(s, s.get(Device, world.venue.device_id), ttl=timedelta(minutes=15))  # type: ignore[arg-type]
+        s.commit()
+    _pull(world)
+    with _till_on_hub(world) as (c, _):
+        assert c.post("/devices/pair", json={"pairing_code": theirs.code}).status_code == 401
+
+
 # --- hub: selling offline, then replicating --------------------------------------------
 
 
-def _sell_on_hub(world: World) -> tuple[str, CapturePrinter]:
-    printer: CapturePrinter
+@dataclass
+class Sold:
+    paid: str
+    voided: str
+    events: int
+
+
+def _sell(c: TestClient, printer: CapturePrinter, venue: Venue) -> Sold:
+    """One table placed, sent to the kitchen and paid in cash; another voided with the
+    manager's PIN. Five events."""
+    till = auth(venue.token)
+    placed = c.post("/orders", json=order_body(venue, seq=1), headers=till)
+    assert placed.status_code == 200, placed.text
+    order = placed.json()
+    sent = c.post(f"/orders/{order['id']}/send-to-kitchen", json=cmd(2), headers=till)
+    assert sent.status_code == 200 and sent.json()["printed"] is True
+    assert b"ORDER #1000" in printer.sent
+    paid = c.post(
+        f"/orders/{order['id']}/pay",
+        json={**cmd(3), "payment_id": new_ulid(), "method": "cash"},
+        headers=till,
+    )
+    assert paid.status_code == 200, paid.text
+    assert (paid.json()["order_state"], paid.json()["amount_cents"]) == ("paid", DOSAS_CENTS)
+
+    second = c.post("/orders", json=order_body(venue, seq=4, order_number=1001), headers=till)
+    assert second.status_code == 200, second.text
+    void = {**cmd(5), "reason": "Customer left"}
+    path = f"/orders/{second.json()['id']}/void"
+    needs = c.post(path, json=void, headers=till)
+    assert (needs.status_code, needs.json()["code"]) == (403, "manager_pin_required")
+    wrong = c.post(path, json={**void, "manager_pin": "0000"}, headers=till)
+    assert (wrong.status_code, wrong.json()["code"]) == (403, "wrong_pin")
+    done = c.post(path, json={**void, "manager_pin": MANAGER_PIN}, headers=till)
+    assert done.status_code == 200, done.text  # the hub holds the PIN hashes
+    assert done.json()["state"] == "voided"
+    return Sold(paid=str(order["id"]), voided=str(second.json()["id"]), events=5)
+
+
+def _sell_on_hub(world: World) -> Sold:
     with _till_on_hub(world) as (c, printer):
-        till = auth(world.venue.token)
-        placed = c.post("/orders", json=order_body(world.venue, seq=1), headers=till)
-        assert placed.status_code == 200, placed.text
-        order = placed.json()
-        sent = c.post(f"/orders/{order['id']}/send-to-kitchen", json=cmd(2), headers=till)
-        assert sent.status_code == 200 and sent.json()["printed"] is True
-        assert b"ORDER #1000" in printer.sent
-        dosa = order["lines"][0]["id"]
-        body = {**cmd(3), "line_ids": [dosa], "reason": "Burnt"}
-        needs = c.post(f"/orders/{order['id']}/remove-lines", json=body, headers=till)
-        assert (needs.status_code, needs.json()["code"]) == (403, "manager_pin_required")
-        done = c.post(
-            f"/orders/{order['id']}/remove-lines",
-            json={**body, "manager_pin": MANAGER_PIN},
-            headers=till,
+        return _sell(c, printer, world.venue)
+
+
+def _assert_upstream_has(world: World, sold: Sold) -> None:
+    with Session(world.up_engine) as s:
+        assert s.get(Order, sold.paid).state == "paid"  # type: ignore[union-attr]
+        payment = s.scalars(select(Payment).where(Payment.order_id == sold.paid)).one()
+        assert (payment.provider, payment.amount_cents, payment.status) == (
+            "cash",
+            DOSAS_CENTS,
+            "captured",
         )
-        assert done.status_code == 200, done.text  # the hub holds the PIN hashes
-        paid = c.post(
-            f"/orders/{order['id']}/pay",
-            json={**cmd(4), "payment_id": new_ulid(), "amount_cents": 0, "method": "cash"},
-            headers=till,
-        )
-        assert paid.status_code in (200, 422), paid.text
-        return str(order["id"]), printer
+        assert s.get(Order, sold.voided).state == "voided"  # type: ignore[union-attr]
+        assert s.get(Device, world.venue.device_id).last_seq == sold.events  # type: ignore[union-attr]
+    assert _count(world.up_engine, Event) == sold.events
+    assert _count(world.up_engine, Order) == 2 and _count(world.up_engine, Payment) == 1
 
 
 def test_tills_sell_on_the_hub_offline_and_the_upstream_takes_it_all_once(world: World) -> None:
     _pull(world)
-    order_id, _ = _sell_on_hub(world)
-    waiting = _status(world)["events_waiting"]
-    assert waiting >= 3
+    sold = _sell_on_hub(world)
+    assert _status(world)["events_waiting"] == sold.events
+    assert _count(world.up_engine, Event) == 0  # the upstream has heard nothing yet
 
     report = _push(world)
-    assert (report.sent, report.applied, report.rejected) == (waiting, waiting, 0)
-    with Session(world.up_engine) as s:
-        assert s.get(Order, order_id) is not None
-        assert s.get(Device, world.venue.device_id).last_seq >= 3  # type: ignore[union-attr]
-    up_events = _count(world.up_engine, Event)
-    assert up_events == waiting
+    assert (report.sent, report.applied, report.rejected, report.other) == (sold.events, 5, 0, 0)
+    _assert_upstream_has(world, sold)
     status = _status(world)
     assert status["events_waiting"] == 0 and status["last_push_at"] is not None
+    assert status["events_sent_total"] == sold.events
 
     # Pushing again sends nothing; replaying the batch by hand changes nothing upstream.
     assert _push(world).sent == 0
-    with Session(world.hub_engine) as s:
-        wire = [
-            {
-                "event_id": e.event_id,
-                "device_id": e.device_id,
-                "seq": e.seq,
-                "location_id": e.location_id,
-                "business_date": e.business_date.isoformat(),
-                "occurred_at": as_aware(e.occurred_at).isoformat(),
-                "type": e.type,
-                "payload": e.payload,
-            }
-            for e in s.scalars(select(Event).order_by(Event.seq))
-        ]
+    wire = _wire(world.hub_engine)
     replay = world.up.post("/hub/replicate", json={"events": wire}, headers=auth(world.key))
     assert {a["status"] for a in replay.json()["acks"]} == {"duplicate"}
-    assert _count(world.up_engine, Event) == up_events
+    _assert_upstream_has(world, sold)
 
     # The till's own outbox later pushes the same events straight to the upstream: harmless.
     with api(world.up_engine) as c:
         pushed = c.post("/sync/push", json={"events": wire}, headers=auth(world.venue.token))
         assert pushed.status_code == 200, pushed.text
         assert {a["status"] for a in pushed.json()["acks"]} == {"duplicate"}
-    assert _count(world.up_engine, Event) == up_events
+    _assert_upstream_has(world, sold)
+
+    # And what came back down on the next pull is not sent up again.
+    assert _pull(world).events_applied == 0
+    assert _status(world)["events_waiting"] == 0 and _push(world).sent == 0
 
 
 def test_an_upstream_that_took_the_till_events_first_makes_the_hub_push_a_no_op(
     world: World,
 ) -> None:
     _pull(world)
-    _sell_on_hub(world)
-    with Session(world.hub_engine) as s:
-        wire = [
-            {
-                "event_id": e.event_id,
-                "device_id": e.device_id,
-                "seq": e.seq,
-                "location_id": e.location_id,
-                "business_date": e.business_date.isoformat(),
-                "occurred_at": as_aware(e.occurred_at).isoformat(),
-                "type": e.type,
-                "payload": e.payload,
-            }
-            for e in s.scalars(select(Event).order_by(Event.seq))
-        ]
+    sold = _sell_on_hub(world)
+    wire = _wire(world.hub_engine)
     with api(world.up_engine) as c:  # the till got through to the upstream by itself first
         c.post("/sync/push", json={"events": wire}, headers=auth(world.venue.token))
     report = _push(world)
     assert report.applied == 0 and report.duplicate == report.sent and report.rejected == 0
-    assert _count(world.up_engine, Event) == len(wire)
+    _assert_upstream_has(world, sold)
 
 
-# --- failures and back-off ---------------------------------------------------------------
+def test_tills_whose_clocks_disagree_replicate_in_the_order_the_hub_took_them(
+    world: World,
+) -> None:
+    """Till 1's clock runs five minutes fast. It opens a table; till 2 takes the payment a
+    moment later, stamped *earlier*. The upstream sorts a batch by those stamps, so sent as
+    one batch the payment would arrive before its order and be set aside."""
+    _pull(world)
+    with _till_on_hub(world) as (c, _):
+        opened = {**order_body(world.venue, seq=1), "occurred_at": "2026-12-20T02:05:00+00:00"}
+        placed = c.post("/orders", json=opened, headers=auth(world.venue.token))
+        assert placed.status_code == 200, placed.text
+        order_id = placed.json()["id"]
+        pay = {
+            **cmd(1),
+            "payment_id": new_ulid(),
+            "method": "cash",
+            "occurred_at": "2026-12-20T02:00:30+00:00",
+        }
+        paid = c.post(f"/orders/{order_id}/pay", json=pay, headers=auth(TILL2_TOKEN))
+        assert paid.status_code == 200 and paid.json()["order_state"] == "paid"
+
+    spy = _Spy(world.up, world.key)
+    report = _push(world, spy)
+    assert spy.batches == [["order.placed"], ["order.paid"]]
+    assert (report.sent, report.applied, report.other) == (2, 2, 0)
+    with Session(world.up_engine) as s:
+        assert s.get(Order, order_id).state == "paid"  # type: ignore[union-attr]
+        assert s.scalars(select(Payment)).one().amount_cents == DOSAS_CENTS
+
+
+def test_sales_by_a_till_revoked_upstream_meanwhile_still_reach_the_upstream(world: World) -> None:
+    """The hub could not know the till had been cut off; what it sold at the counter
+    happened, so it is recorded. The till is refused once the hub hears."""
+    _pull(world)
+    with Session(world.up_engine) as s:
+        revoke_device(s, world.venue.device_id)
+        s.commit()
+    sold = _sell_on_hub(world)
+    _pull(world)
+    with _till_on_hub(world) as (c, _):
+        assert not _signed_in(c, world.venue.token)
+    report = _push(world)
+    assert (report.applied, report.rejected) == (sold.events, 0)
+    _assert_upstream_has(world, sold)
+
+
+# --- failures, resuming and back-off -------------------------------------------------------
 
 
 def test_a_revoked_key_stops_the_hub_and_says_so(world: World) -> None:
     _pull(world)
-    _sell_on_hub(world)
+    sold = _sell_on_hub(world)
     with Session(world.up_engine) as s:
         revoke_hub_key(s, world.key_id)
         s.commit()
@@ -532,7 +937,15 @@ def test_a_revoked_key_stops_the_hub_and_says_so(world: World) -> None:
         hub_push(s, world.client)
     status = _status(world)
     assert "refused" in str(status["last_pull_error"]) and "refused" in str(status["last_push_error"])
-    assert status["events_waiting"] >= 3  # nothing lost; it waits for a working key
+    assert status["events_waiting"] == sold.events  # nothing lost; it waits for a working key
+    assert _count(world.up_engine, Event) == 0
+
+    # A new key for the same venue picks up where the old one stopped.
+    with Session(world.up_engine) as s:
+        _, fresh = issue_hub_key(s, location_id=world.venue.location_id, name="Kitchen box 2")
+        s.commit()
+    assert _push(world, _client(world.up, fresh)).applied == sold.events
+    _assert_upstream_has(world, sold)
 
 
 def _dead_client() -> HubClient:
@@ -544,14 +957,69 @@ def _dead_client() -> HubClient:
 
 def test_an_unreachable_upstream_is_reported_and_loses_nothing(world: World) -> None:
     _pull(world)
-    _sell_on_hub(world)
+    sold = _sell_on_hub(world)
     dead = _dead_client()
     with Session(world.hub_engine) as s, pytest.raises(UpstreamUnreachable):
         hub_push(s, dead)
+    with Session(world.hub_engine) as s, pytest.raises(UpstreamUnreachable):
+        hub_pull(s, dead)
     status = _status(world)
-    assert status["events_waiting"] >= 3 and "can't reach" in str(status["last_push_error"])
+    assert status["events_waiting"] == sold.events
+    assert "can't reach" in str(status["last_push_error"])
+    assert "can't reach" in str(status["last_pull_error"])
     # The line comes back: the same events go through, resuming from the stored cursor.
-    assert _push(world).sent == status["events_waiting"]
+    assert _push(world).applied == sold.events
+    assert _status(world)["last_push_error"] is None
+    _assert_upstream_has(world, sold)
+
+
+def test_a_push_whose_answer_is_lost_goes_again_and_changes_nothing(world: World) -> None:
+    """The crash window: the upstream took the batch, but the hub never stored its cursor
+    (the answer was lost, or the process died first)."""
+    _pull(world)
+    sold = _sell_on_hub(world)
+    lost = _Flaky(world.up, world.key, fail_on=1, after_sending=True)
+    with Session(world.hub_engine) as s, pytest.raises(UpstreamUnreachable):
+        hub_push(s, lost)
+    _assert_upstream_has(world, sold)  # the upstream has it all
+    status = _status(world)  # the hub does not know that
+    assert status["events_waiting"] == sold.events and status["events_sent_total"] == 0
+    assert "line dropped" in str(status["last_push_error"])
+
+    report = _push(world)
+    assert (report.sent, report.applied, report.duplicate) == (sold.events, 0, sold.events)
+    _assert_upstream_has(world, sold)  # nothing doubled
+    status = _status(world)
+    assert status["events_waiting"] == 0 and status["last_push_error"] is None
+    assert status["events_sent_total"] == sold.events
+
+
+def test_a_push_that_fails_part_way_resumes_from_the_stored_cursor(world: World) -> None:
+    _pull(world)
+    sold = _sell_on_hub(world)
+    flaky = _Flaky(world.up, world.key, fail_on=2, after_sending=False)
+    with Session(world.hub_engine) as s, pytest.raises(UpstreamUnreachable):
+        hub_push(s, flaky, batch_size=2)
+    assert _count(world.up_engine, Event) == 2  # the first batch landed and was recorded
+    assert _status(world)["events_waiting"] == sold.events - 2
+
+    spy = _Spy(world.up, world.key)
+    report = _push(world, spy, batch_size=2)
+    assert [len(b) for b in spy.batches] == [2, 1]  # only what was left
+    assert (report.sent, report.applied, report.duplicate) == (3, 3, 0)
+    _assert_upstream_has(world, sold)
+    assert _status(world)["events_waiting"] == 0
+
+
+def test_an_answer_that_is_not_from_a_void_pos_server_counts_as_unreachable() -> None:
+    def portal(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html>Sign in to the venue Wi-Fi</html>")
+
+    client = HubClient(
+        "http://upstream", "vhub_x", http=httpx.Client(transport=httpx.MockTransport(portal))
+    )
+    with pytest.raises(UpstreamUnreachable, match="did not come from"):
+        client.bootstrap(cursor=None)
 
 
 def test_the_loop_backs_off_while_offline_and_recovers(world: World) -> None:
@@ -572,6 +1040,25 @@ def test_the_loop_backs_off_while_offline_and_recovers(world: World) -> None:
     assert waits == [10]
     assert lines[-1].startswith("synced")
     assert _status(world)["last_push_error"] is None
+
+
+def test_the_loop_outlives_a_refresh_that_breaks_and_still_sends_the_sales(world: World) -> None:
+    _pull(world)
+    sold = _sell_on_hub(world)
+
+    class _BadRefresh(_Spy):
+        def bootstrap(self, *, cursor: str | None) -> dict[str, Any]:
+            raise RuntimeError("a row the hub could not take")
+
+    lines: list[str] = []
+    waits: list[float] = []
+    sessions = sessionmaker(bind=world.hub_engine, expire_on_commit=False)
+    hub_loop(sessions, _BadRefresh(world.up, world.key), interval=10, max_backoff=60,
+             history_days=2, report=lines.append, sleep=waits.append, rounds=2)
+    assert waits == [20] and all(line.startswith("sync failed (RuntimeError") for line in lines)
+    _assert_upstream_has(world, sold)  # the push half still ran
+    status = _status(world)
+    assert status["events_waiting"] == 0 and "RuntimeError" in str(status["last_pull_error"])
 
 
 # --- CLI ----------------------------------------------------------------------------------
@@ -605,8 +1092,68 @@ def test_hub_commands_on_the_command_line(tmp_path: Path, capsys: pytest.Capture
     assert code == 1 and "not set up as a hub" in err
 
 
-def test_a_server_that_is_not_a_hub_has_nothing_to_report() -> None:
+def test_pull_push_sync_and_status_from_the_command_line(
+    world: World,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = f"sqlite:///{tmp_path / 'hub.db'}"
+    engine = create_engine(url, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr("void_pos.cli._hub_client", lambda: world.client)
+
+    def run(*args: str) -> tuple[int, str, str]:
+        code = main(["--database-url", url, *args])
+        out, err = capsys.readouterr()
+        return code, out, err
+
+    try:
+        code, out, _ = run("hub-push")
+        assert code == 1  # nothing pulled yet
+        code, out, _ = run("hub-pull")
+        assert code == 0 and "reference data refreshed" in out, out
+        code, out, _ = run("hub-pull")
+        assert code == 0 and "reference data unchanged" in out
+        printer = CapturePrinter()
+        with api(engine, printer=printer) as c:
+            sold = _sell(c, printer, world.venue)
+        code, out, _ = run("hub-status")
+        assert code == 0 and f"events_waiting: {sold.events}" in out
+        code, out, _ = run("hub-push")
+        assert code == 0 and "Pushed 5 event(s): 5 new, 0 already there, 0 rejected" in out, out
+        _assert_upstream_has(world, sold)
+        code, out, _ = run("hub-sync")
+        assert code == 0 and "Pulled" in out and "Pushed 0 event(s)" in out
+        code, out, _ = run("hub-status")
+        assert "events_waiting: 0" in out and f"location_id: {world.venue.location_id}" in out
+    finally:
+        engine.dispose()
+
+
+# --- inert unless set up ---------------------------------------------------------------------
+
+
+def test_a_server_that_is_not_a_hub_has_nothing_to_report_and_writes_nothing() -> None:
     engine = make_engine()
+    with Session(engine) as s:
+        venue = seed_venue(s)
+    with api(engine) as c:
+        status = c.get("/hub/status", headers=auth(ADMIN_TOKEN))
+        assert status.status_code == 200
+        assert status.json()["location_id"] is None and status.json()["events_waiting"] == 0
+        assert c.get("/hub/status", headers=auth(venue.token)).status_code == 403
+        # No key was ever issued, so nothing opens the hub routes.
+        for token in (ADMIN_TOKEN, venue.token, "vhub_anything"):
+            assert c.get("/hub/bootstrap", headers=auth(token)).status_code == 401
+            assert c.get("/hub/events", headers=auth(token)).status_code == 401
+            sent = c.post("/hub/replicate", json={"events": [_placed(venue, seq=1)]}, headers=auth(token))
+            assert sent.status_code == 401
+        # And a till is told the same numbers as ever.
+        me = c.get("/devices/me", headers=auth(venue.token)).json()
+        assert (me["device"]["last_seq"], me["next_order_number"]) == (0, 1000)
+    for table in (HubState, HubKey, HubDeviceCounter, Event):
+        assert _count(engine, table) == 0
     with Session(engine) as s:
         assert hub_status(s)["location_id"] is None
         with pytest.raises(Exception, match="pulled"):

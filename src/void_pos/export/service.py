@@ -113,6 +113,7 @@ EXCLUDED_TABLES: dict[str, str] = {
     "hub_key": "a secret: the hash of a key that lets a venue's hub box read its data",
     "hub_state": "bookkeeping for a hub box replicating from the cloud; not venue data",
     "hub_upstream_event": "bookkeeping for a hub box: which events came from the cloud",
+    "hub_device_counter": "bookkeeping for a hub box: where the cloud says each till's order numbers carry on",
 }
 
 # Columns that are never exported, by table: they would let someone sign in as the venue.

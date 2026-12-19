@@ -2,9 +2,10 @@
 hub box, and how it takes back the events the hub recorded.
 
 * ``build_bootstrap`` is the venue's reference data, everything a replica needs to stand in
-  for this server for that venue. It carries staff PIN hashes and till token hashes (so the
-  hub can check a manager's PIN and a till's token with no internet); that is why it is only
-  ever returned to a valid hub key, and is never logged.
+  for this server for that venue, and nothing from any other venue. It carries staff PIN
+  hashes and till token hashes (so the hub can check a manager's PIN and a till's token with
+  no internet), never a PIN, a token or a pairing code; that is why it is only ever returned
+  to a valid hub key, and is never logged.
 * ``events_after`` lets the hub catch up with orders other tills opened before the line
   dropped (the same positions ``/sync/pull`` uses).
 * ``replicate`` applies a batch of the hub's events through the one ingest path every other
@@ -24,6 +25,7 @@ from sqlalchemy import Table, select
 from sqlalchemy.orm import Session
 
 from ..clock import as_aware, utcnow
+from ..devices import next_order_number
 from ..errors import Forbidden, NotFound
 from ..events import ApplyResult, apply_events
 from ..models import (
@@ -43,14 +45,19 @@ from ..models import (
     ModifierGroup,
     Org,
     Staff,
+    SyncCounter,
 )
 from ..models.catalog import ModifierModifierGroup
 from ..sync import sequence_events
 
 MAX_EVENTS = 500
 VOLATILE_COLUMNS = ("created_at", "updated_at")
-# Left out of the change digest: moves with every sale, and the hub learns it from events.
-DIGEST_SKIP: dict[str, tuple[str, ...]] = {"device": ("last_seq",)}
+# Columns a hub is not sent. Pairing codes: a hub pairs a till with a code issued on the hub
+# itself, so the upstream's short one-time codes never leave it. ``last_seq`` moves with every
+# sale, so it travels in ``counters`` (sent on every call) instead of changing the digest.
+OMITTED_COLUMNS: dict[str, tuple[str, ...]] = {
+    "device": ("pairing_code_hash", "pairing_expires_at", "last_seq"),
+}
 
 # The order rows are applied on the hub (parents first) and, reversed, deleted.
 TABLE_ORDER = (
@@ -85,15 +92,18 @@ def _rows(rows: list[Any]) -> list[dict[str, Any]]:
     out = []
     for row in rows:
         table = cast(Table, row.__table__)
-        out.append({c.name: _jsonable(getattr(row, c.key)) for c in table.columns})
+        omit = OMITTED_COLUMNS.get(table.name, ())
+        out.append(
+            {c.name: _jsonable(getattr(row, c.key)) for c in table.columns if c.name not in omit}
+        )
     return out
 
 
 def _digest(tables: dict[str, list[dict[str, Any]]]) -> str:
-    stable: dict[str, list[dict[str, Any]]] = {}
-    for name, rows in tables.items():
-        skip = VOLATILE_COLUMNS + DIGEST_SKIP.get(name, ())
-        stable[name] = [{k: v for k, v in r.items() if k not in skip} for r in rows]
+    stable = {
+        name: [{k: v for k, v in r.items() if k not in VOLATILE_COLUMNS} for r in rows]
+        for name, rows in tables.items()
+    }
     blob = json.dumps(stable, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
@@ -104,12 +114,14 @@ def _all(session: Session, model: type[Base], *where: Any, order: Any) -> list[A
 
 def build_bootstrap(session: Session, location_id: str, *, cursor: str | None = None) -> dict[str, Any]:
     """The venue's reference data. When ``cursor`` (a digest from an earlier call) still
-    matches, only ``{"digest", "unchanged": true}`` comes back: a cheap refresh."""
+    matches, ``tables`` is left out and ``unchanged`` is true: a cheap refresh. ``counters``
+    (where each till's event and order numbering has got to) comes back either way."""
     location = session.get(Location, location_id)
     if location is None:
         raise NotFound("location not found")
     org = session.get(Org, location.org_id)
     assert org is not None
+    devices = _all(session, Device, Device.location_id == location_id, order=(Device.id,))
     items = _all(session, MenuItem, MenuItem.location_id == location_id, order=(MenuItem.id,))
     groups = _all(session, ModifierGroup, ModifierGroup.location_id == location_id, order=(ModifierGroup.id,))
     group_ids = [g.id for g in groups]
@@ -141,7 +153,7 @@ def build_bootstrap(session: Session, location_id: str, *, cursor: str | None = 
     tables: dict[str, list[dict[str, Any]]] = {
         "org": _rows([org]),
         "location": _rows([location]),
-        "device": _rows(_all(session, Device, Device.location_id == location_id, order=(Device.id,))),
+        "device": _rows(devices),
         "staff": _rows(_all(session, Staff, Staff.location_id == location_id, order=(Staff.id,))),
         "dining_table": _rows(
             _all(session, DiningTable, DiningTable.location_id == location_id, order=(DiningTable.id,))
@@ -186,7 +198,19 @@ def build_bootstrap(session: Session, location_id: str, *, cursor: str | None = 
         ),
     }
     digest = _digest(tables)
-    body: dict[str, Any] = {"location_id": location_id, "digest": digest, "generated_at": utcnow().isoformat()}
+    body: dict[str, Any] = {
+        "location_id": location_id,
+        "digest": digest,
+        "generated_at": utcnow().isoformat(),
+        "counters": [
+            {
+                "device_id": d.id,
+                "last_seq": d.last_seq,
+                "next_order_number": next_order_number(session, d),
+            }
+            for d in devices
+        ],
+    }
     if cursor is not None and cursor == digest:
         return {**body, "unchanged": True}
     return {**body, "unchanged": False, "tables": tables}
@@ -208,6 +232,12 @@ def events_after(
     has_more = len(rows) > limit
     rows = rows[:limit]
     next_cursor = str(rows[-1].sync_seq) if rows else cursor
+    if not has_more:
+        # Nothing more for now: hand back the newest position there is, so the next call
+        # starts there instead of walking past every older event that ``since`` leaves out.
+        counter = session.get(SyncCounter, location_id)
+        if counter is not None and counter.last_seq > after:
+            next_cursor = str(counter.last_seq)
     return {
         "events": [
             {
@@ -228,12 +258,21 @@ def events_after(
 
 
 def replicate(session: Session, incoming: list[dict[str, Any]], *, key: HubKey) -> list[ApplyResult]:
-    """Apply a hub's batch. The hub key stands in for the till: any event for another
-    venue refuses the whole batch (a bug or a forgery, not bad data). Each event's device
-    must belong to the venue too; the ingest path checks that per event and rejects (not
-    refuses) an unknown device or a seq already used by another event."""
+    """Apply a hub's batch. The hub key stands in for the till, with the guarantees
+    ``/sync/push`` gives: an event for another venue, or from a till registered at another
+    venue, refuses the whole batch (a bug or a forgery, not bad data). Everything else goes
+    through the ingest path, which applies the batch in canonical order, skips an event id it
+    already has, and rejects (without failing the rest) an unknown till, a seq the till has
+    already used for another event, an order number out of the till's range, and so on."""
+    devices: dict[str, Device | None] = {}
     for event in incoming:
-        if event["location_id"] != key.location_id:
+        device_id = event["device_id"]
+        if device_id not in devices:
+            devices[device_id] = session.get(Device, device_id)
+        device = devices[device_id]
+        if event["location_id"] != key.location_id or (
+            device is not None and device.location_id != key.location_id
+        ):
             raise Forbidden(
                 "this hub key can only replicate events for its own venue",
                 code="foreign_event",
