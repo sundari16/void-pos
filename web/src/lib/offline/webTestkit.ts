@@ -315,7 +315,12 @@ export interface TestTill {
   place(lines: LineIn[], opts?: { deliveryApp?: boolean; table?: string }): Promise<OrderResponse>;
   add(order: OrderResponse, lines: LineIn[]): Promise<OrderResponse>;
   kitchen(order: OrderResponse): Promise<KitchenResponse | QueuedOrder>;
-  pay(order: OrderResponse, method: PayRequest["method"], amountCents?: number): Promise<PaymentResponse | QueuedOrder>;
+  pay(
+    order: OrderResponse,
+    method: PayRequest["method"],
+    amountCents?: number,
+    tipCents?: number,
+  ): Promise<PaymentResponse | QueuedOrder>;
   remove(order: OrderResponse, line: OrderLineOut): Promise<OrderResponse>;
   adjust(order: OrderResponse, kind: AdjustRequest["kind"]): Promise<OrderResponse>;
   voidOrder(order: OrderResponse): Promise<VoidResponse>;
@@ -338,8 +343,10 @@ export function testTill(opts: TestTillOptions = {}): TestTill {
   const store = opts.store ?? new MemoryStore();
   const counters = opts.counters ?? { nextSeq: 1, nextOrderNumber: 1001 };
   const tag = opts.tag ?? "";
+  // Letters the server's ids allow (Crockford base32 has no I, L, O or U), so what a test
+  // till saves could be pushed to the real server as it is.
   const eventId = idMaker(`E${tag}`);
-  const orderIds = idMaker(`O${tag}`);
+  const orderIds = idMaker(`R${tag}`);
   const lineish = idMaker(`P${tag}`);
   const run: OfflineActions["run"] = opts.run ?? ((o, plan) => till.layer.run(o, plan));
   const ref = <B>(): Pending<B> => ({ current: null });
@@ -390,7 +397,7 @@ export function testTill(opts: TestTillOptions = {}): TestTill {
         },
         queue.kitchen(order),
       ),
-    pay: (order, method, amountCents) =>
+    pay: (order, method, amountCents, tipCents = 0) =>
       run(
         {
           ...common,
@@ -400,7 +407,7 @@ export function testTill(opts: TestTillOptions = {}): TestTill {
             payment_id: lineish(),
             method,
             amount_cents: amountCents ?? order.balance_cents,
-            tip_cents: 0,
+            tip_cents: tipCents,
             external_ref: method === "external" ? "APPR 1" : null,
           }),
           send: (body) => server.api.payOrder(TILL.token, order.id, body),

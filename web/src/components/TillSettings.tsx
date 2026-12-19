@@ -51,23 +51,32 @@ function SettingsSheet({ onClose }: { onClose: () => void }) {
         className="w-full max-w-md space-y-4 rounded-t-2xl bg-surface p-5 shadow-xl sm:rounded-2xl"
       >
         <h2 className="text-lg font-semibold">Till settings</h2>
-        <label className="flex cursor-pointer items-start gap-3">
+        <div className="flex items-start gap-3">
           <input
+            id="offline-working"
             type="checkbox"
             role="switch"
+            aria-describedby="offline-working-help"
             checked={state.enabled}
             disabled={busy}
             onChange={(e) => void flip(e.target.checked)}
             className="mt-1 h-5 w-5 shrink-0 accent-[var(--accent)]"
           />
-          <span>
-            <span className="block font-semibold">{SWITCH_LABEL}</span>
-            <span className="mt-1 block text-sm text-muted">{SWITCH_HELP}</span>
-          </span>
-        </label>
+          <div>
+            <label htmlFor="offline-working" className="block cursor-pointer font-semibold">
+              {SWITCH_LABEL}
+            </label>
+            <p id="offline-working-help" className="mt-1 text-sm text-muted">
+              {SWITCH_HELP}
+            </p>
+          </div>
+        </div>
         <p className="text-sm font-medium" role="status">
           {state.enabled ? (state.active ? "On for this till." : "On.") : "Off."}
         </p>
+        {state.problem && (
+          <p className="text-sm text-red-700 dark:text-red-300">{state.problem}</p>
+        )}
         {error && (
           <p role="alert" className="text-sm text-red-700 dark:text-red-300">
             {error}

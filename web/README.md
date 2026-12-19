@@ -117,8 +117,11 @@ twice. See `src/lib/commands.ts`.
 
 ## Known gaps
 
-- **Offline**: the till needs the server to place orders. A PWA served over plain HTTP from
-  a LAN address can't register a service worker, so working offline needs local HTTPS or the
-  React Native app (an open decision in the architecture doc).
+- **Offline**: a till can keep taking orders, kitchen sends and cash while the API can't be
+  reached, behind a per-till switch that is off by default ([docs/offline-till.md](../docs/offline-till.md);
+  code in `src/lib/offline`). The page itself still has to be open already: a PWA served over
+  plain HTTP from a LAN address can't register a service worker, so loading the till without
+  the web server needs local HTTPS or the React Native app (an open decision in the
+  architecture doc).
 - Items already on a placed order can't be changed or removed (void it and ring it up
   again); new items can be added.

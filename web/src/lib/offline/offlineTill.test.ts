@@ -652,6 +652,40 @@ describe("when the till can't save on the device", () => {
 });
 
 describe("the till's copy of an order", () => {
+  it("is unchanged by being remembered again after every action, as the screen does", async () => {
+    const t = testTill();
+    t.server.mode = "network";
+    // The order screen hands the layer the order it shows whenever that changes, including
+    // when what it shows is the till's own answer to an action saved offline.
+    const shown = async (order: OrderResponse) => {
+      t.layer.remember(order);
+      await tick();
+      expect(await t.layer.localOrder(order.id)).toEqual(order);
+      return order;
+    };
+    let order = await shown(await t.place([...thali("A"), dosa("B1"), lassi("B2")]));
+    order = await shown(await t.add(order, thali("C", 1)));
+    order = await shown(await t.remove(order, order.lines.find((l) => l.id === "B2")!));
+    order = await shown(await t.adjust(order, "surcharge"));
+    order = await shown(queuedOrder(await t.kitchen(order)));
+    order = await shown(queuedOrder(await t.pay(order, "cash", 2000, 100)));
+    order = await shown(queuedOrder(await t.pay(order, "cash")));
+    expect([order.state, order.balance_cents, order.payments.length, order.adjustments.length]).toEqual([
+      "paid", 0, 2, 1,
+    ]);
+    expect(order.lines.filter((l) => !l.removed)).toHaveLength(9);
+
+    // And the server ends up with exactly that order.
+    t.server.mode = "up";
+    await t.layer.syncNow();
+    expect(t.server.orders.get(order.id)).toEqual(await t.layer.localOrder(order.id));
+    expect(t.server.orders.get(order.id)).toMatchObject({
+      state: "paid",
+      total_cents: order.total_cents,
+      balance_cents: 0,
+    });
+  });
+
   it("is not replaced by an older one from the screen", async () => {
     const t = testTill();
     const shown = await t.place([dosa("L1")]);

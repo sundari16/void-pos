@@ -9,7 +9,7 @@ import { PLAIN_ACTIONS } from "./actions";
 import { FakeIndexedDB } from "./fakeIdb";
 import { CANT_SAVE_HERE, OFF, OfflineHost, WAITING_KEY, type PairedTill } from "./host";
 import { dbName } from "./idbStore";
-import { waiting } from "./offlineTill";
+import { OFFLINE_EVERY_MS, waiting } from "./offlineTill";
 import { REFUSED, wasQueued, type QueuedOrder } from "./plans";
 import { OFFLINE_KEY, offlineEnabled } from "./settings";
 import { TILL } from "./testkit";
@@ -422,6 +422,28 @@ describe("saved actions are never silently left behind", () => {
     await settle();
     expect(r.host.state().active).toBe(true);
     expect(r.host.state().status?.entries).toHaveLength(3);
+  });
+
+  it("survives being paused and resumed while its store is still opening", async () => {
+    const storage = new FakeStorage();
+    storage.setItem(OFFLINE_KEY, "on");
+    const r = rig({ storage });
+    // React in development mounts, unmounts and mounts again before anything has opened.
+    r.host.refresh();
+    r.host.pause();
+    r.host.refresh();
+    await settle();
+    expect(r.host.state()).toMatchObject({ enabled: true, active: true, problem: null });
+    r.server.mode = "network";
+    const order = await r.t.place([dosa("L1")]);
+    expect(order.state).toBe("open");
+    expect(r.host.state().status?.entries).toHaveLength(1);
+    // One layer, one loop: a single look at the server at its next try.
+    r.server.mode = "up";
+    await vi.advanceTimersByTimeAsync(OFFLINE_EVERY_MS);
+    await settle();
+    expect(r.server.requests.filter((q) => q.startsWith("push"))).toEqual(["push 1"]);
+    expect(r.server.requests.filter((q) => q === "pull")).toHaveLength(1);
   });
 
   it("tells the order screen when a sync has caught an order up", async () => {
