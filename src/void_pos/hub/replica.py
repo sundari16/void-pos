@@ -123,6 +123,11 @@ def _upsert(session: Session, name: str, rows: list[dict[str, Any]]) -> int:
     # Never taken from the upstream, even if an older one sends them: a pairing code issued
     # here stays valid, and last_seq only moves through apply_counters.
     skip = TIMESTAMPS + OMITTED_COLUMNS.get(name, ())
+    key = list(table.primary_key.columns)
+    if len(key) == 1:  # load what is already here in a few queries, not one per row
+        ids = [raw[key[0].name] for raw in rows]
+        for start in range(0, len(ids), 500):
+            session.scalars(select(model).where(key[0].in_(ids[start : start + 500]))).all()
     touched = 0
     for raw in rows:
         values = {

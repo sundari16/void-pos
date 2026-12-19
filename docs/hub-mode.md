@@ -1,129 +1,373 @@
-# Hub mode: keeping the venue running when the internet drops
+# Hub mode: a box at the venue that keeps the tills going when the internet drops
 
-Hub mode comes in two forms. The first, **the always-on box**, is built and covered by
-automated tests (described next). The second, **a tablet acting as the hub**, is still only a
-design (the second half of this page).
+**Status: built and covered by automated tests. It has not yet been run against a real cloud
+server, or on a real venue network.** Treat the first real install as a trial and watch
+`hub-status` closely (see [Checking on it](#checking-on-it)).
 
-## The always-on box (built)
+This page is for a venue owner or the person installing the box. A second way of doing the
+same job, a tablet acting as the hub, is only a design; it is kept at the
+[end of this page](#the-other-form-a-tablet-as-the-hub-design-only-not-built) for engineers.
 
-**Status: built and covered by automated tests with two databases. It has never been run
-against a real cloud server or on a real venue network.** Treat the first real install as a
-trial, with the tills' own offline outbox as the safety net it has always been.
+## What it is for
 
-### What it is
+When Void POS runs on a main server somewhere else (the cloud), every till needs the
+internet to reach it. The box removes that dependence for the things a service cannot stop
+for.
 
-A second Void POS server, on a small machine on the venue's network (the same software, the
-same database schema), running as a **replica of one venue** under the main server (the
-"upstream", for example the cloud system of record).
+The box is a small always-on computer on the venue's own network running the same Void POS
+software. It holds a working copy of **one venue**:
 
-- While the internet is up, the box keeps a fresh copy of the venue's menu, modifiers,
-  tables, staff, tills and customers, and the orders the other tills have recently opened.
-- When the internet is down, tills use the box with the credentials they already hold. It
-  checks, stores and prints exactly as the upstream would (same routes, same rules, same
-  kitchen tickets).
-- When the internet is back, the box sends upstream every event it took. The upstream
-  accepts them once: the same event arriving again, including from the till's own outbox
-  later, changes nothing.
+- While the internet is up, it keeps its copy of the venue fresh from the main server (menu,
+  tables, staff, tills, kitchen stations, recent orders) and passes on everything the tills
+  record.
+- When the internet is down, the tills carry on against the box as if nothing happened. The
+  box checks, stores and prints exactly as the main server would.
+- When the internet is back, the box sends the main server everything it took. The main
+  server takes each thing once; sending it twice changes nothing.
 
-### Setting it up
+The settings and commands call the main server the **upstream**. This page does too from
+here on.
 
-1. On the upstream, issue a key for the venue (shown once, only a hash is kept):
-   `void-pos hub-key-issue --location <id> --name "Kitchen box"`. The admin API does the same:
-   `POST /admin/locations/<id>/hub-keys`; list with `GET`, revoke with
-   `DELETE /admin/hub-keys/<key id>` or `void-pos hub-key-revoke --key <key id>`.
-2. On the box, run Void POS as usual (database migrated), with these settings:
+## What you need
+
+- The upstream: your main Void POS server, reachable from the venue at an `https://` address.
+- The box: any always-on machine on the venue's network that can run Void POS the usual way
+  ([self-host.md](self-host.md): Docker, PostgreSQL, the API and the web till). Put it
+  somewhere staff and customers cannot walk off with it, on a power supply that survives a
+  flicker.
+- The same Void POS version on the box and the upstream. Upgrade them together.
+- The venue's kitchen and receipt printers on the same network as the box.
+- The upstream's admin access (to issue the key) and ten minutes at the box.
+
+## Setting it up
+
+### 1. On the upstream: issue a key for the venue
+
+```bash
+void-pos hub-key-issue --location <location id> --name "Kitchen box"
+```
+
+It prints a key starting `vhub_`. Copy it now: it is shown once and only a scrambled form (a
+hash) is stored. One key opens one venue. Issue one key per box.
+
+The same over HTTP, with the upstream's admin token:
+`POST /admin/locations/<location id>/hub-keys` with `{"name": "Kitchen box"}`.
+
+### 2. On the box: install Void POS and add the hub settings
+
+Install as in [self-host.md](self-host.md), with a fresh, empty database. Do **not** create
+the venue, tills, menu or staff on the box: they all come from the upstream. Then add to
+the box's `.env`:
 
 ```
 VOIDPOS_HUB_UPSTREAM_URL=https://pos.example.com.au
-VOIDPOS_HUB_KEY=vhub_...                 # from step 1
-VOIDPOS_HUB_SYNC_INTERVAL_SECONDS=30     # default
-VOIDPOS_HUB_MAX_BACKOFF_SECONDS=300      # default
-VOIDPOS_HUB_EVENT_HISTORY_DAYS=2         # default: days of recent orders to catch up with
-VOIDPOS_ADMIN_TOKEN=...                  # the box's own, for /hub/status
-VOIDPOS_KITCHEN_PRINTER_HOST=...         # the kitchen printer, as on any server
+VOIDPOS_HUB_KEY=vhub_...
 ```
 
-3. Run `void-pos hub-pull` once. It copies the venue across. Then keep
-   `void-pos hub-sync --loop` running (a second container or service next to the API; in
-   Docker Compose that is one more service using the same image and environment with that
-   command).
-4. Point a till's server address at the box when the internet is down. (The mobile till
-   holding a second server address and switching by itself is **not built**; today the till
-   is told the box's address by hand. `mobile/` is untouched.)
+| Setting | Default | What it does |
+|---|---|---|
+| `VOIDPOS_HUB_UPSTREAM_URL` | not set | The upstream's address. Use `https://`; the commands warn if it is not, because the key and the venue's data would cross the internet unprotected. |
+| `VOIDPOS_HUB_KEY` | not set | The key from step 1. A secret. |
+| `VOIDPOS_HUB_SYNC_INTERVAL_SECONDS` | `30` | How often the box talks to the upstream (5 to 3600). |
+| `VOIDPOS_HUB_MAX_BACKOFF_SECONDS` | `300` | The longest it waits between tries while the upstream cannot be reached (5 to 3600). |
+| `VOIDPOS_HUB_EVENT_HISTORY_DAYS` | `2` | How many days of the venue's recent orders the box copies, so tills on the box can see tables other tills opened (0 to 60). |
 
-Commands: `hub-pull` (reference data and recent orders; cheap when nothing changed),
-`hub-push` (send the events the box took, from a stored position, safe to repeat),
-`hub-sync [--loop]` (both; the loop waits longer after each failure, up to the maximum, and
-returns to the normal interval after the first success), `hub-status` (also
-`GET /hub/status` with the box's admin token): last good pull and push, last error, and how
-many events are waiting to go upstream.
+The box also needs its own `VOIDPOS_ADMIN_TOKEN` (for its back office and `hub-status`) and
+its own printer settings (`VOIDPOS_KITCHEN_PRINTER_HOST` and so on), as any Void POS server
+does. With the two hub settings left out, a server is not a hub and behaves exactly as
+before.
 
-### What is copied, and what is not
+### 3. First pull
 
-Copied (a mirror of the upstream): the venue and its organisation, tills (order-number
-ranges, token hashes), staff (PIN hashes), tables, menu items, modifier groups, modifiers,
-nested modifier links, category selling hours, customers (for lookups), and kitchen stations
-with their categories. Orders and payments arrive as events, for the last
-`VOIDPOS_HUB_EVENT_HISTORY_DAYS` days.
+```bash
+docker compose exec api void-pos hub-pull
+```
 
-Not copied: loyalty balances (the ledger stays upstream), rosters and timesheets, campaigns,
-reports data, accounting connections, the full order history. Reports on the box show only
-what the box holds.
+This copies the venue across. It should answer
+`Pulled: reference data refreshed (N row(s)), M new event(s).` Run it again and it answers
+`reference data unchanged`: when nothing has changed upstream, a pull is a quick question
+and a short answer.
 
-### Decisions, plainly
+A box holds one venue for good. Pointing it at a different venue's key is refused; use a
+fresh database for a different venue.
 
-- **Edits made upstream while the box was serving alone.** The upstream is the master of
-  reference data. At the next refresh the box is made to match it: renamed items, new
-  prices, removed tables all follow. Anything a till already sold keeps the price and name it
-  was sold at (order lines carry snapshots). Do not edit the menu on the box; an edit there
-  is overwritten.
-- **Card payments need the internet.** Stripe cannot be reached from the box. Cash and card
-  on a separate terminal (recorded as such) work.
-- **Manager PINs work on the box**, because the box holds the PIN hashes (salted scrypt) and
-  checks them itself. Staff changes made upstream reach the box at the next refresh.
-- **Conflicts.** The upstream stays the referee. The box sends events; the upstream applies
-  them in canonical order with its usual rules (the first terminal change to an order wins,
-  payments are always kept, a repeat is ignored). A till should use one server at a time: a
-  till's event numbers are per till, so two servers handing out the next number to the same
-  till at once would clash, and the later event is rejected and counted (`hub-status` shows
-  the last one). Nothing is lost on the box.
-- **Events are only ever sent from the box to its own venue.** The upstream refuses a batch
-  that names another venue, and rejects any event whose till does not belong to the venue.
+### 4. Keep it in step: the sync loop
 
-### What a hub key exposes, and why that is acceptable
+```bash
+void-pos hub-sync --loop
+```
 
-Whoever holds a hub key can read that one venue's reference data, including **staff PIN hashes
-and till token hashes**, and can submit events for that venue. It cannot read any other venue,
-cannot use the admin API, and is not a till token. The hashes are what a copy of the venue's
-database would hold anyway, and the box is the venue's own machine on its own premises, so
-holding them is the point: it is what lets the box check a PIN or a till token with no
-internet. The cost: anyone who takes the box, or the key from its settings, can try to crack a
-four-digit PIN offline (a short PIN falls quickly even salted). Mitigations: keep the box and
-its `.env` somewhere private, issue one key per box, revoke the key at once if the box is lost
-(`hub-key-revoke`), and change manager PINs after a loss. Bootstrap responses are never
-logged. A revoked key stops working immediately; the box keeps its events and sends them
-once it has a working key.
+Every 30 seconds this pulls, then sends up what the box took. While the upstream cannot be
+reached it waits longer after each failed try (60 seconds, 120, up to the maximum) and
+returns to 30 seconds after the first success. It must run all the time. In the Docker
+install, add one more service beside the API, using the same image and settings (this
+snippet has not been run here; adjust it to your `docker-compose.yml`):
 
-### What has and has not been verified
+```yaml
+  hub-sync:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      VOIDPOS_DATABASE_URL: postgresql+psycopg://voidpos:${POSTGRES_PASSWORD}@db:5432/void_pos
+    entrypoint: ["void-pos", "hub-sync", "--loop"]
+```
 
-Automated tests (`tests/test_hub.py`) run an upstream and a box as two databases, wired through
-an in-process fake of the network: key issue, revoke and hash-only storage; a key opening one
-venue only; bootstrap and cheap refresh; edits following; tills selling, printing and using a
-manager PIN on the box; events replicating once; repeats, and the till's own later push,
-changing nothing; another venue's key and a revoked key refused; back-off while unreachable.
-**Not verified:** a real network, a real cloud deployment, PostgreSQL for this feature beyond
-the schema checks, a long outage with a large backlog, or a till moving between servers.
+By hand: `void-pos hub-pull`, `void-pos hub-push`, or `void-pos hub-sync` (both, once).
+All three are safe to run at any time, including while the loop is running.
+
+### 5. Point the tills at the box
+
+**The tills use the box's address all the time**, not only during an outage. A till has one
+server address, and it is set on the till's pairing screen, so a till is pointed at the box
+by pairing it there:
+
+1. The till must exist upstream first (its name and its own order-number range), added the
+   usual way. The pairing code the upstream shows is for the upstream only; it does not work
+   on the box.
+2. On the box, after its next pull, find the till and issue a code for it:
+
+   ```bash
+   docker compose exec api void-pos list-devices --location <location id>
+   docker compose exec api void-pos pairing-code --device <till id>
+   ```
+
+   (Or in the box's own back office, with the box's admin token.) The code works once, for
+   15 minutes, and can be issued with the internet down, so a replacement tablet can be put
+   to work mid-outage.
+3. On the tablet: the web till opens `http://<the box>:3000` and enters the code. The mobile
+   till enters `http://<the box>:8000` as the server address on its pairing screen, with the
+   code.
+
+Things to know:
+
+- The box tells the till where its order numbers and event numbers carry on, including
+  numbers the till used upstream long ago.
+- A till paired on the box stays signed in through every later refresh. It is cut off when
+  the upstream revokes it (`revoke-device` upstream; it takes effect on the box at its next
+  pull) or when the same till is paired again upstream at a later time.
+- **One till, one address.** Do not also use the same till at the upstream's address. Two
+  servers would each hand out the till's next number and some sales would be rejected.
+- Never add a till on the box (`add-device`). The upstream would not know it and would
+  reject its sales.
+- The mobile till holding two addresses and switching by itself is not built. A till that
+  was paired upstream would be accepted by the box as it is (the box holds what it needs to
+  recognise it), but today there is no way to give such a till the box's address without
+  pairing it again.
+
+### 6. Printers
+
+The box prints kitchen tickets itself, to the printer in its own settings and to the
+kitchen stations (with their printer addresses) copied from the upstream. Send a test page
+from the box: `void-pos print-test`.
+
+## With the internet down
+
+**Works, through the box:**
+
+- Taking orders, adding items, tables and open orders shared between all the tills.
+- Kitchen tickets and the kitchen screen.
+- Cash, and card on a separate terminal (recorded with the terminal's reference). Paying
+  a bill in parts, and tips.
+- Receipts.
+- Everything a manager approves with a PIN: voids, discounts, refunds, taking off an item
+  the kitchen already has. The box checks the PIN itself.
+
+**Does not work:**
+
+- **Card payments on the till's screen (Stripe).** They need the internet wherever the till
+  is connected.
+- Anything that lives only upstream (next section): online and QR-code ordering, delivery
+  apps, loyalty, the time clock, the back office.
+- New orders from the upstream (an online order, say) do not reach the box until the
+  internet is back.
+
+## What the box holds, and what stays upstream
+
+**Copied to the box and kept in step:** the venue's details, tills, staff (with PIN hashes),
+tables, the whole menu (items, modifier groups, modifiers, the choices nested under a
+modifier, category selling hours), kitchen stations and the categories they make, customers
+(for the name on an order), and the orders and payments of the last few days.
+
+**Stays upstream only, on purpose:**
+
+| What | On the box |
+|---|---|
+| Menu, staff, tables and kitchen-station editing | Edit upstream. An edit made on the box is overwritten the next time anything in the venue's set-up changes upstream. |
+| Switching a dish off at a till ("86") | It works on the box, but is not passed to the upstream, and lasts only until the next change upstream makes the box match the upstream's set-up again. To keep a dish off, switch it off upstream. |
+| Clocking on and off, rosters, timesheets, pay | Not copied. **A punch made at a till on the box stays on the box and never reaches the upstream's timesheets.** Do not use the time clock through the box. |
+| Online ordering, QR-code ordering, voice orders, delivery apps | They arrive at the upstream. With the internet up their orders appear on the box's order list and kitchen screen within a sync round; **the box does not print kitchen tickets for them.** |
+| Loyalty | The points ledger stays upstream. The box sees only the entries of the last few days, so a balance read from the box is incomplete. |
+| Courier dispatch, marketing, social posts, accounting (Xero), the request board | Upstream only. |
+| Reports and closeouts | The box reports on what it holds (what it took, plus the last few days from upstream). The upstream's figures are the ones for the books. |
+| Orders older than `VOIDPOS_HUB_EVENT_HISTORY_DAYS` | Not on the box, even if still unpaid. |
+
+## Menu changes made upstream while the box was on its own
+
+The upstream is the master copy of the menu and every other piece of set-up. At the first
+refresh after the internet returns the box is made to match it: new prices, renamed or removed dishes, new staff,
+changed PINs, removed tables. Nothing needs doing by hand.
+
+What was already sold is not rewritten. Each line of an order carries the name, price and
+tax it was sold at, so a sale made on the box at yesterday's price is recorded upstream at
+that price, and is accepted even if the dish has since been removed.
+
+Staff changes work the same way, with one consequence: a manager removed upstream can still
+approve on the box until the box next hears from the upstream.
+
+## Who settles a disagreement
+
+The upstream does. The box reports what happened at the counter; the upstream decides what
+goes in the books, with the same rules it applies to any till.
+
+- **The same thing arriving twice** (the box sends it again after a dropped line, or a till
+  also sent it straight to the upstream) is recognised and ignored.
+- **Order of events.** The box sends events in the order it took them, so a payment never
+  reaches the upstream ahead of the order it pays, even when the tills' clocks disagree.
+- **Two changes to one order that cannot both stand** (it was voided in one place and paid
+  in another): the first one wins. A payment is always kept on record, so money taken is
+  never lost from view. The box counts these as "settled differently upstream".
+- **A sale the upstream will not take** is *rejected*. It stays in the box's own records,
+  is counted in `events_rejected_total`, and the most recent one is named in
+  `last_rejection`. It is not sent again by itself. The usual causes: a till used at two
+  addresses (a number used twice), a till added on the box, a void approved by a manager
+  who had been removed upstream, or the box and upstream on different versions. There is no
+  screen yet that lists rejected sales or sends them again; note the id and compare the
+  box's export with the upstream's.
+
+## What the hub key exposes, and why that is acceptable
+
+Whoever holds a venue's hub key can:
+
+- **read** that venue's set-up: its details, tills, staff names and roles, tables, kitchen
+  stations and printer addresses, the menu, its customers' names, phone numbers and email
+  addresses, and its orders and payments;
+- read the **hash** of each staff PIN and of each till's sign-in token (never the PIN or
+  the token itself);
+- **send in** orders, payments, voids and refunds on behalf of that venue's tills. The
+  upstream trusts the box to have checked a manager's PIN where one was needed.
+
+It cannot read or touch any other venue, use the admin API, act as a till on the upstream,
+or see pairing codes, other hub keys, accounting connections, rosters or pay.
+
+Why that is acceptable: it is the venue's own data going to the venue's own machine on its
+own premises, and it is what that machine needs to do the job. The hashes are there so the
+box can recognise a till and check a manager's PIN with no internet. A self-hosted Void POS
+server already holds exactly these on the venue's premises.
+
+What it costs, plainly: a short PIN is easy to work out from its hash by trying every
+combination. Someone who takes the box, or copies the key out of its `.env`, could recover
+the staff PINs, and has the venue's customer list. So:
+
+- Keep the box and its `.env` where only trusted people can reach them.
+- One key per box. If a box is lost, stolen or retired, revoke its key at once:
+  `void-pos hub-key-list --location <id>`, then `void-pos hub-key-revoke --key <key id>`
+  (or `DELETE /admin/hub-keys/<key id>`). A revoked key is refused on the very next request.
+- After a loss, change the managers' PINs and pair the tills again.
+- Prefer PINs of six digits or more.
+
+On the upstream only a hash of the key is kept, and a key is checked on every request.
+
+## Checking on it
+
+```bash
+docker compose exec api void-pos hub-status
+```
+
+(or `GET /hub/status` on the box with the box's admin token)
+
+| Line | Meaning |
+|---|---|
+| `last_pull_at` | When the box last heard from the upstream successfully. |
+| `last_push_at` | When the box last completed a send round without an error (including a round with nothing to send). |
+| `events_waiting` | Sales recorded on the box that the upstream does not have yet. Should fall to 0 within a round when the internet is up. |
+| `last_pull_error`, `last_push_error` | Why the last try failed; `-` when it worked. |
+| `events_sent_total` | Everything the box has sent since it was set up. |
+| `events_rejected_total`, `last_rejection` | Sales the upstream would not take (see above). Should stay 0. |
+
+### If it falls behind
+
+- **`events_waiting` keeps growing and the error says it can't reach the upstream:** the
+  internet, or the upstream, is down. Nothing is lost; the box sends everything when it can.
+  After a long outage it catches up 200 events at a time and may take several rounds.
+- **The error says the upstream refused the hub (HTTP 401):** the key is wrong or has been
+  revoked. Issue a new key upstream, put it in the box's `.env`, restart the sync loop. The
+  waiting sales go up under the new key.
+- **Nothing is changing at all:** the sync loop is not running. Check
+  `docker compose ps` and `docker compose logs hub-sync`, and run `void-pos hub-sync` once
+  by hand to see what it says.
+- **`last_pull_error` is set but sales are still going up:** the two halves are
+  independent; a refresh that fails does not hold sales back. Read the error; if it is not
+  about the connection, it needs someone technical.
+- **`events_rejected_total` is above 0:** see "A sale the upstream will not take" above.
+
+### If the box dies, or is replaced
+
+While the internet is down, **the box holds the only copy of what it took**. A till that
+reached the box considers the sale delivered and does not keep it to send again. With the
+internet up that window is one sync round (30 seconds); in an outage it is the whole outage.
+Back the box up like any Void POS server ([self-host.md](self-host.md)) and give it reliable
+power and storage.
+
+To replace a box: revoke the old key, issue a new one, set up the new box from step 2 with
+an empty database, and pair the tills on it again (a pairing made on the old box lived only
+there). Sales the old box had not sent are on its disk and nowhere else.
+
+## What has and has not been verified
+
+Automated tests (`tests/test_hub.py`) run an upstream and a box as two separate databases
+joined by a stand-in for the network, and cover: issuing, listing and revoking a key, and
+that only its hash is stored; a key opening one venue only, for reading and for sending; a
+revoked key refused on every request; the first pull and the quick refresh; the box
+following upstream edits and removals; the till reading the same menu from the box as from
+the upstream; tills selling, printing and using a manager's PIN on the box with the
+upstream out of reach; everything reaching the upstream once; the same events sent again by
+the box, and by the till itself, changing nothing; tills whose clocks disagree; a till
+paired on the box staying signed in, and being cut off when revoked upstream; a till never
+being handed a number the upstream has used; a push interrupted before, during and after
+the upstream took a batch; waiting longer while the upstream is away; and that a server
+with none of this set up behaves as before.
+
+**Not verified:**
+
+- A real network or a real cloud server. Everything above ran inside one test process.
+- The Docker service snippet in step 4.
+- PostgreSQL for this feature beyond the database set-up checks (the tests run on SQLite
+  here; the project's CI runs the same tests on PostgreSQL).
+- A long outage with a large backlog, or a venue with a very large customer list. When
+  anything in the venue's set-up changes, the whole set-up is sent to the box again, not
+  only the change.
+- A real till app pointed at a real box.
+
+## For installers: commands and addresses
+
+| Where | Command | Over HTTP |
+|---|---|---|
+| Upstream | `void-pos hub-key-issue --location <id> --name <name>` | `POST /admin/locations/<id>/hub-keys` (admin token) |
+| Upstream | `void-pos hub-key-list --location <id>` | `GET /admin/locations/<id>/hub-keys` (admin token) |
+| Upstream | `void-pos hub-key-revoke --key <key id>` | `DELETE /admin/hub-keys/<key id>` (admin token) |
+| Box | `void-pos hub-pull` | |
+| Box | `void-pos hub-push` | |
+| Box | `void-pos hub-sync [--loop]` | |
+| Box | `void-pos hub-status` | `GET /hub/status` (the box's admin token) |
+
+The box talks to three addresses on the upstream, with the hub key as its bearer token:
+`GET /hub/bootstrap` (the venue's set-up, or "unchanged"), `GET /hub/events` (the venue's
+recent orders) and `POST /hub/replicate` (what the box took).
 
 ---
 
-## The tablet as the hub (design only, not built)
+## The other form: a tablet as the hub (design only, not built)
 
 Status: **design only, not built.** The mobile till already keeps working on its own when it
 loses the server (on-device outbox, `mobile/src/offline`). Hub mode is the next layer: when
 the venue loses the internet, one device on the venue's network relays between the tills so
 they still see each other's orders and the kitchen still gets its tickets.
 
-## Why it's needed
+### Why it's needed
 
 The target topology (architecture.md, decided 18 Nov 2026) puts the system of record in the
 cloud. When the venue's internet drops, every till falls back to its own outbox:
@@ -140,7 +384,7 @@ Self-hosted venues (the open core and the Madras Curry House pilot) have the ser
 LAN, so an internet drop doesn't matter there; for them hub mode only matters if the venue
 machine itself goes down.
 
-## Shape
+### Shape
 
 **One device is the hub.** In the first version a manager turns it on ("Act as hub") on a
 till that stays on charge; electing one automatically comes later. The hub runs a small HTTP
@@ -174,12 +418,13 @@ change wins; payments are always kept for reconciliation). The hub cuts conflict
 because the tills see each other's changes within seconds, and it can refuse the obvious
 ones locally (adding to an order another till has paid).
 
-## Open questions
+### Open questions
 
 - **Running a server on a phone or tablet.** React Native has no HTTP server; it needs a
   native module (a small Expo module over the platform's socket APIs), which means a custom
   dev build rather than Expo Go. Alternative: the hub is a tiny always-on box (a Raspberry Pi
-  running the same Node code), which also suits printing.
+  running the same Node code), which also suits printing. The box on this page is that
+  alternative, built with the server itself.
 - **Finding the hub.** mDNS/zeroconf (`_voidpos._tcp`) to start with, a typed address as the
   fallback (the till already lets you type the server's address).
 - **Trust on the LAN.** The hub can't check a cloud bearer token offline. The cloud would
@@ -191,7 +436,7 @@ ones locally (adding to an order another till has paid).
 - **Card payments.** Stripe needs the internet regardless; card-on-terminal and cash work
   offline already.
 
-## Follow-ups
+### Follow-ups
 
 1. ESC/POS ticket builder in TypeScript; direct printing from a single till (also unblocks
    the hub printing).

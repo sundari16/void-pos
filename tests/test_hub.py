@@ -532,23 +532,41 @@ def test_first_pull_bootstraps_the_hub_and_a_refresh_follows_upstream_edits(worl
 
 def test_the_till_reads_the_same_menu_from_the_hub_as_from_the_upstream(world: World) -> None:
     """Items, modifier groups with the groups nested under a modifier, and category hours."""
-    with Session(world.up_engine) as s:
-        schedule = s.scalars(select(MenuCategorySchedule)).one()
-        schedule.weekdays = 0b0011111
-        s.commit()
     _pull(world)
     path = f"/locations/{world.venue.location_id}/menu"
-    with api(world.up_engine) as c:
-        upstream = c.get(path, headers=auth(world.venue.token))
-        assert upstream.status_code == 200, upstream.text
+
+    def menus() -> tuple[dict[str, Any], dict[str, Any]]:
+        with api(world.up_engine) as c:
+            upstream = c.get(path, headers=auth(world.venue.token))
+            assert upstream.status_code == 200, upstream.text
+        with _till_on_hub(world) as (c, _):
+            on_hub = c.get(path, headers=auth(world.venue.token))
+            assert on_hub.status_code == 200, on_hub.text
+        # Everything but the clock reading each answer is stamped with.
+        return (
+            {k: v for k, v in on_hub.json().items() if k != "local_time"},
+            {k: v for k, v in upstream.json().items() if k != "local_time"},
+        )
+
+    on_hub, upstream = menus()
+    assert on_hub == upstream
+    assert {g["name"] for g in on_hub["modifier_groups"]} == {"Spice", "Heat level"}
+    assert "Heat level" in json.dumps(on_hub["modifier_groups"])
+    assert [i["available_now"] for i in on_hub["items"]] == [True]
+
+    # The category's selling hours change upstream (no day at all): the hub stops selling it.
+    with Session(world.up_engine) as s:
+        s.scalars(select(MenuCategorySchedule)).one().weekdays = 0
+        s.commit()
+    _pull(world)
+    on_hub, upstream = menus()
+    assert on_hub == upstream
+    assert [i["available_now"] for i in on_hub["items"]] == [False]
+
     with _till_on_hub(world) as (c, _):
-        on_hub = c.get(path, headers=auth(world.venue.token))
-        assert on_hub.status_code == 200, on_hub.text
         tables = c.get(
             f"/admin/locations/{world.venue.location_id}/tables", headers=auth(ADMIN_TOKEN)
         ).json()
-    assert on_hub.json() == upstream.json()
-    assert "Heat level" in on_hub.text and "Spice" in on_hub.text
     assert [t["label"] for t in tables] == ["7"]
 
 
@@ -652,18 +670,39 @@ def test_a_till_is_never_handed_numbers_the_upstream_already_has(world: World) -
 
 
 def test_the_hub_catches_up_with_other_tills_and_does_not_send_those_back(world: World) -> None:
-    # Till 2 opened an order upstream before the line dropped.
-    with api(world.up_engine) as c:
-        body = order_body(world.venue, seq=1, order_number=2000)
+    # Till 2 opened a table upstream and sent it to the kitchen before the line dropped.
+    with api(world.up_engine, printer=CapturePrinter()) as c:
+        body = order_body(world.venue, seq=1, order_number=2000, table_label="7")
         placed = c.post("/orders", json=body, headers=auth(TILL2_TOKEN))
         assert placed.status_code == 200, placed.text
         upstream_order = placed.json()["id"]
+        sent = c.post(f"/orders/{upstream_order}/send-to-kitchen", json=cmd(2), headers=auth(TILL2_TOKEN))
+        assert sent.status_code == 200, sent.text
     report = _pull(world)
-    assert report.events_applied == 1
-    with Session(world.hub_engine) as s:
-        assert s.get(Order, upstream_order) is not None
+    assert report.events_applied == 2
     assert _status(world)["events_waiting"] == 0
     assert _push(world).sent == 0
+
+    # On the hub the table is there for any till: on the order list, on the kitchen screen
+    # (not printed a second time), and till 1 can take the payment.
+    with _till_on_hub(world) as (c, printer):
+        till = auth(world.venue.token)
+        listed = c.get(f"/locations/{world.venue.location_id}/orders", headers=till).json()
+        assert [(o["id"], o["table_label"]) for o in listed] == [(upstream_order, "7")]
+        kitchen = c.get(f"/locations/{world.venue.location_id}/kitchen", headers=till).json()
+        assert [t["order_id"] for t in kitchen] == [upstream_order]
+        assert printer.jobs == 0
+        paid = c.post(
+            f"/orders/{upstream_order}/pay",
+            json={**cmd(1), "payment_id": new_ulid(), "method": "cash"},
+            headers=till,
+        )
+        assert paid.status_code == 200 and paid.json()["order_state"] == "paid"
+    # Only the payment goes up; the upstream settles the table it opened.
+    report = _push(world)
+    assert (report.sent, report.applied) == (1, 1)
+    with Session(world.up_engine) as s:
+        assert s.get(Order, upstream_order).state == "paid"  # type: ignore[union-attr]
 
 
 def test_a_box_serves_one_venue_and_refuses_a_second_venues_key(world: World) -> None:
