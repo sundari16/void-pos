@@ -16,8 +16,12 @@ export function urgency(minutes: number): Urgency {
   return minutes >= 10 ? "due" : "fresh";
 }
 
-/** Where the food goes: the table when there is one, else how it leaves. */
-export function destination(ticket: Pick<KitchenTicket, "table_label" | "fulfillment">): string {
+/** Where the food goes: the delivery app's order code, the table when there is one, else
+ *  how it leaves. */
+export function destination(
+  ticket: Pick<KitchenTicket, "table_label" | "fulfillment" | "delivery_app">,
+): string {
+  if (ticket.delivery_app) return `Order ${ticket.delivery_app.code}`;
   if (ticket.table_label) return `Table ${ticket.table_label}`;
   if (ticket.fulfillment === "delivery") return "Delivery";
   return ticket.fulfillment === "pickup" ? "Takeaway" : "Dine in";

@@ -47,7 +47,8 @@
           }
         }
       ],
-      "./plugins/withoutTapAndPay"
+      "./plugins/withoutTapAndPay",
+      "expo-status-bar"
     ]
   }
 }

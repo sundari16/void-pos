@@ -11,11 +11,19 @@ import {
   waitMinutes,
   type Urgency,
 } from "@/lib/kitchen";
+import {
+  ALL_STATIONS,
+  createStationsApi,
+  saveStation,
+  savedStation,
+  type Station,
+} from "@/lib/stations";
 import type { CommandIn, KitchenTicket } from "@/lib/types";
 import { PairTill } from "@/components/PairTill";
 import { REVOKED_NOTICE, useTill } from "@/components/TillProvider";
 
 const POLL_MS = 5000;
+const stationsApi = (token: string) => createStationsApi(token);
 
 const BORDER: Record<Urgency, string> = {
   fresh: "border-border",
@@ -51,6 +59,10 @@ export default function KitchenPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [soundOn, setSoundOn] = useState(false);
+  // With several kitchen stations this screen can show just one station's lines; the pick
+  // is remembered on this device. Null until it has been read.
+  const [stations, setStations] = useState<Station[]>([]);
+  const [choice, setChoice] = useState<string | null>(null);
   // Browsers only allow sound after a tap, so the context is made by the sound button.
   const audio = useRef<AudioContext | null>(null);
   const onScreen = useRef<Set<string> | null>(null); // null until the first look
@@ -59,10 +71,14 @@ export default function KitchenPage() {
   const token = till?.token;
   const locationId = till?.locationId;
 
+  const station = choice !== null && choice !== ALL_STATIONS ? choice : null;
+
   const load = useCallback(async () => {
-    if (!token || !locationId) return;
+    if (!token || !locationId || choice === null) return;
     try {
-      const next = await api.kitchen(token, locationId);
+      const next = station
+        ? await stationsApi(token).stationKitchen(locationId, station)
+        : await api.kitchen(token, locationId);
       if (onScreen.current && audio.current && newTickets(onScreen.current, next).length > 0) {
         ring(audio.current);
       }
@@ -74,7 +90,35 @@ export default function KitchenPage() {
       if (err instanceof ApiError && err.status === 401) unpair(REVOKED_NOTICE);
       else setError(friendlyError(err));
     }
-  }, [token, locationId, unpair]);
+  }, [token, locationId, choice, station, unpair]);
+
+  // Which stations there are, and the one this device picked last. A venue without
+  // stations gets no picker, and the screen is as it always was.
+  useEffect(() => {
+    if (!token || !locationId) return;
+    let live = true;
+    stationsApi(token)
+      .screenStations(locationId)
+      .then((list) => {
+        if (!live) return;
+        setStations(list);
+        setChoice(savedStation(window.localStorage, locationId, list));
+      })
+      .catch(() => {
+        if (live) setChoice(ALL_STATIONS);
+      });
+    return () => {
+      live = false;
+    };
+  }, [token, locationId]);
+
+  function pick(next: string) {
+    if (!locationId) return;
+    saveStation(window.localStorage, locationId, next);
+    onScreen.current = null; // a different list isn't "new tickets"
+    setTickets(null);
+    setChoice(next);
+  }
 
   useEffect(() => {
     load();
@@ -84,21 +128,25 @@ export default function KitchenPage() {
 
   async function done(orderId: string) {
     if (!till) return;
-    let slot = pending.current.get(orderId);
+    const slotKey = `${station ?? ""}|${orderId}`; // a retry must hit the same endpoint
+    let slot = pending.current.get(slotKey);
     if (!slot) {
       slot = { current: null };
-      pending.current.set(orderId, slot);
+      pending.current.set(slotKey, slot);
     }
     setBusy((ids) => new Set(ids).add(orderId));
     try {
       await runCommand({
         pending: slot,
         build: command,
-        send: (body) => api.markReady(till.token, orderId, body),
+        send: (body) =>
+          station
+            ? stationsApi(till.token).stationReady(orderId, station, body)
+            : api.markReady(till.token, orderId, body),
         seqAfter,
         onUnauthorized: () => unpair(REVOKED_NOTICE),
       });
-      pending.current.delete(orderId);
+      pending.current.delete(slotKey);
       onScreen.current?.delete(orderId); // more items for it later ring again
       setTickets((current) => current?.filter((t) => t.order_id !== orderId) ?? null);
       setError(null);
@@ -146,6 +194,25 @@ export default function KitchenPage() {
           {soundOn ? "Sound on" : "Turn sound on"}
         </button>
       </div>
+
+      {stations.length > 0 && (
+        <div role="group" aria-label="Station" className="flex flex-wrap gap-2">
+          {[{ id: ALL_STATIONS, name: "All" }, ...stations].map((s) => (
+            <button
+              key={s.id}
+              onClick={() => pick(s.id)}
+              aria-pressed={(choice ?? ALL_STATIONS) === s.id}
+              className={`rounded-md border px-4 py-2 text-sm font-medium ${
+                (choice ?? ALL_STATIONS) === s.id
+                  ? "border-accent bg-accent text-white"
+                  : "border-border hover:bg-surface"
+              }`}
+            >
+              {s.name}
+            </button>
+          ))}
+        </div>
+      )}
 
       {error && (
         <p className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
