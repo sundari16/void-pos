@@ -178,7 +178,9 @@ Read these before you rely on it.
   IndexedDB (`fakeIdb.ts`) and a stand-in server. `offlineFixture.json` is shared with
   `tests/test_offline_till_fixture.py`, which replays the till's saved events on the real
   server and checks the totals match to the cent.
-- **Not yet exercised in a real browser.** There is no Playwright flow for an outage, there
+- **Walked by hand in a browser, not by an automated flow.** On 20 Dec 2026 an outage, a
+  reload during it and the recovery were walked against a test stack on `localhost` (API
+  stopped, web server up). There is no Playwright flow for an outage, there
   is no service worker (so the page can't load without the web server), and the Web Locks
   that keep two tabs from syncing at once only exist on HTTPS or `localhost`, not on a plain
   `http://` LAN address.
