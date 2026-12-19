@@ -20,7 +20,14 @@ import type { OutboxEntry } from "./store";
 import { ApiError } from "../api";
 import { dish, testTill } from "./webTestkit";
 
-const QUIET: OfflineStatus = { online: true, syncing: false, entries: [], notices: [], orderNumbers: {} };
+const QUIET: OfflineStatus = {
+  online: true,
+  answered: true,
+  syncing: false,
+  entries: [],
+  notices: [],
+  orderNumbers: {},
+};
 
 function entry(seq: number, type: string, more: Partial<OutboxEntry> = {}): OutboxEntry {
   return {
@@ -100,6 +107,24 @@ describe("the banner", () => {
     });
     expect(bannerMain({ ...QUIET, entries: [two[0]] })?.detail).toBe(
       "1 action saved on this till is still waiting to be sent.",
+    );
+  });
+
+  it("doesn't claim to be back online before the server has answered", () => {
+    // A page reloaded with actions saved earlier: the till hasn't tried the server yet.
+    const fresh = { ...QUIET, answered: false, entries: [entry(1, "order.placed"), entry(2, "order.paid")] };
+    for (const status of [fresh, { ...fresh, syncing: true }]) {
+      expect(bannerMain(status)).toEqual({
+        tone: "waiting",
+        headline: "Checking the server…",
+        detail: "2 actions saved on this till are waiting to be sent.",
+        button: "Try the server now",
+      });
+    }
+    expect(bannerMain({ ...QUIET, answered: false })).toBeNull();
+    // Once it has tried and failed, it is plainly offline.
+    expect(bannerMain({ ...fresh, online: false })?.headline).toBe(
+      "Working offline: the server can't be reached.",
     );
   });
 

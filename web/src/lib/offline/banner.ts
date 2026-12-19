@@ -52,6 +52,17 @@ export function bannerMain(status: OfflineStatus): BannerMain | null {
     };
   }
   if (n === 0) return null;
+  const left = `${count(n)} saved on this till ${n === 1 ? "is" : "are"}`;
+  if (!status.answered) {
+    // The page has just opened with actions saved earlier, and the server hasn't been
+    // heard from yet: say what is known, not that the till is back online.
+    return {
+      tone: "waiting",
+      headline: "Checking the server…",
+      detail: `${left} waiting to be sent.`,
+      button: "Try the server now",
+    };
+  }
   if (status.syncing) {
     return {
       tone: "sending",
@@ -63,7 +74,7 @@ export function bannerMain(status: OfflineStatus): BannerMain | null {
   return {
     tone: "waiting",
     headline: "Back online.",
-    detail: `${count(n)} saved on this till ${n === 1 ? "is" : "are"} still waiting to be sent.`,
+    detail: `${left} still waiting to be sent.`,
     button: "Send now",
   };
 }

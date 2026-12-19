@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import type { OrderResponse } from "../types";
 import { placeEvent } from "./events";
+import { bannerMain } from "./banner";
 import { FakeIndexedDB } from "./fakeIdb";
 import { dbName, deleteIdbStore, openIdbStore } from "./idbStore";
 import { waiting } from "./offlineTill";
@@ -169,6 +170,12 @@ describe("after a reload or a browser restart", () => {
     ]);
     // The counters moved past what was saved: nothing new can reuse a seq or an order number.
     expect(after.counters).toEqual({ nextSeq: 4, nextOrderNumber: 1002 });
+    // It hasn't heard from the server yet, and its banner doesn't pretend it has.
+    expect(after.layer.status()).toMatchObject({ online: true, answered: false });
+    expect(bannerMain(after.layer.status())).toMatchObject({
+      headline: "Checking the server…",
+      detail: "3 actions saved on this till are waiting to be sent.",
+    });
     // The order is shown as the cashier left it.
     const shown = await after.layer.localOrder(order.id);
     expect([shown?.state, shown?.total_cents, shown?.balance_cents]).toEqual(["paid", 4350, 0]);
@@ -176,9 +183,15 @@ describe("after a reload or a browser restart", () => {
     // Still offline: a second order goes behind the first.
     const second = await after.place([dish("L3", "Garlic Naan", 450)]);
     expect([second.order_number, waiting(after.layer.status()).at(-1)?.event.seq]).toEqual([1002, 4]);
+    expect(bannerMain(after.layer.status())).toMatchObject({
+      headline: "Working offline: the server can't be reached.",
+      detail: expect.stringMatching(/^4 actions waiting to be sent\. /),
+    });
 
     server.mode = "up";
     expect(await after.layer.syncNow()).toBe(true);
+    expect(after.layer.status()).toMatchObject({ online: true, answered: true });
+    expect(bannerMain(after.layer.status())).toBeNull(); // caught up: the banner is gone
     expect(server.tickets).toEqual([`ORDER ${order.id} L1,L2`]);
     expect(server.events("order.placed")).toHaveLength(2);
     expect(server.orders.get(order.id)).toMatchObject({ state: "paid", total_cents: 4350, balance_cents: 0 });

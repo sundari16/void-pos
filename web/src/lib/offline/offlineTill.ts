@@ -73,6 +73,9 @@ export interface OfflineDeps {
 export interface OfflineStatus {
   /** The server answered the last time the till tried it (true until it's tried). */
   online: boolean;
+  /** The server has answered at least once since this page opened: until then `online` is
+   *  only an assumption, and the banner mustn't claim the till is "back online". */
+  answered: boolean;
   syncing: boolean;
   /** Everything saved on the till: waiting to be sent, or refused by the server. */
   entries: OutboxEntry[];
@@ -95,6 +98,7 @@ export class OfflineTill {
   private readonly api: SyncApi;
   private current: OfflineStatus = {
     online: true,
+    answered: false,
     syncing: false,
     entries: [],
     notices: [],
@@ -170,9 +174,10 @@ export class OfflineTill {
 
   /** The server answered (even to refuse): the till is online. */
   private heard(): void {
-    if (this.current.online) return;
-    this.set({ online: true });
-    this.wake(); // send what was saved now, not at the next tick
+    if (this.current.online && this.current.answered) return;
+    const wasOffline = !this.current.online;
+    this.set({ online: true, answered: true });
+    if (wasOffline) this.wake(); // send what was saved now, not at the next tick
   }
 
   /** A request couldn't reach the server: work offline and keep trying it. */

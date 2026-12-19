@@ -94,6 +94,10 @@ The till notices by itself, usually within about eight seconds. Then it:
 A note such as *Order #1042: the kitchen ticket taken offline has printed* stays on screen
 until someone taps **Clear**.
 
+If the till's page is opened again while actions are still waiting (after a reload, or the
+next morning), the banner first says *Checking the server… 3 actions saved on this till are
+waiting to be sent.* It then either sends them, or goes back to *Working offline*.
+
 Sending is safe to repeat. Every saved action carries its own id, and the server ignores one
 it already has, so a reload or a second try never doubles an order, a ticket or a payment.
 
