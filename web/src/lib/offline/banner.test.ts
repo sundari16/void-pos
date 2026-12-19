@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bannerMain,
+  cameBackOnline,
   heldTickets,
   refusedProblems,
   seemsOnline,
@@ -178,6 +179,18 @@ describe("what the screens ask", () => {
     expect(seemsOnline(OFF)).toBe(true);
     expect(seemsOnline(on(QUIET))).toBe(true);
     expect(seemsOnline(on({ ...QUIET, online: false }))).toBe(false);
+  });
+
+  it("the till has come back online only when it was working offline and the server answers again", () => {
+    const offline = on({ ...QUIET, online: false });
+    expect(cameBackOnline(offline, on(QUIET))).toBe(true);
+    expect(cameBackOnline(on(QUIET), on({ ...QUIET, syncing: true }))).toBe(false);
+    expect(cameBackOnline(on(QUIET), offline)).toBe(false);
+    expect(cameBackOnline(offline, offline)).toBe(false);
+    // Offline working off, or switched off while offline: never.
+    expect(cameBackOnline(OFF, OFF)).toBe(false);
+    expect(cameBackOnline(offline, OFF)).toBe(false);
+    expect(cameBackOnline(OFF, on(QUIET))).toBe(false);
   });
 
   it("asks before the page is left only while working offline", () => {

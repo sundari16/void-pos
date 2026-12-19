@@ -4,12 +4,16 @@
 // actions are never silently left behind by an unpair or a reload.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../api";
+import { friendlyError } from "../commands";
 import type { KeyValueStore } from "../till";
+import type { TableStatus, TillMenu } from "../types";
 import { PLAIN_ACTIONS } from "./actions";
+import { cameBackOnline } from "./banner";
 import { FakeIndexedDB } from "./fakeIdb";
 import { CANT_SAVE_HERE, OFF, OfflineHost, WAITING_KEY, type PairedTill } from "./host";
 import { dbName } from "./idbStore";
-import { OFFLINE_EVERY_MS, waiting } from "./offlineTill";
+import { NO_MENU, OFFLINE_EVERY_MS, waiting } from "./offlineTill";
 import { REFUSED, wasQueued, type QueuedOrder } from "./plans";
 import { OFFLINE_KEY, offlineEnabled } from "./settings";
 import { TILL } from "./testkit";
@@ -110,6 +114,50 @@ async function service(t: TestTill): Promise<unknown[]> {
   return said;
 }
 
+const MENU = {
+  timezone: "Australia/Brisbane",
+  items: [{ id: "I1", name: "Masala Dosa" }],
+  groups: [],
+} as unknown as TillMenu;
+const FLOOR: TableStatus[] = [
+  { id: "T7", location_id: FRONT.locationId, label: "7", area: null, seats: 4, orders: [] },
+];
+
+/** What the order screen does with its menu, written out without React (page.tsx with the
+ *  hooks useTillReady and useBackOnline of OfflineProvider.tsx): it loads the menu when the
+ *  page opens, hands the one it shows to the till whenever offline working is on, and loads
+ *  it again each time the till comes back online. */
+function screen(r: Rig) {
+  const view = { menu: null as TillMenu | null, error: null as string | null, loads: 0 };
+  const fetchTables = vi.fn(async () => {
+    await r.server.api.me(); // any request: it fails when the server is away
+    return FLOOR;
+  });
+  const loadTables = () => r.host.actions.tables(fetchTables);
+  const ready = () => {
+    if (view.menu && r.host.state().active) r.host.actions.prepare(view.menu, loadTables);
+  };
+  const load = async () => {
+    view.loads += 1;
+    try {
+      view.menu = await r.host.actions.menu(() => r.server.api.tillMenu());
+      view.error = null;
+    } catch (err) {
+      view.error = friendlyError(err);
+    }
+    ready();
+  };
+  let before = r.host.state();
+  r.host.subscribe(() => {
+    const now = r.host.state();
+    const [back, switchedOn] = [cameBackOnline(before, now), !before.active && now.active];
+    before = now;
+    if (switchedOn) ready();
+    if (back) void load();
+  });
+  return { view, load, loadTables, fetchTables };
+}
+
 beforeEach(() => {
   // The layer's own loop stays still unless a test moves the clock.
   vi.useFakeTimers();
@@ -186,6 +234,125 @@ describe("with the switch off (the default)", () => {
     await settle();
     expect(await actions.localOrder(order.id)).toBeNull();
     expect(r.idb.names()).toEqual([]);
+  });
+});
+
+describe("a till whose switch was turned on a moment ago", () => {
+  it("still has its menu, its tables and its orders after a reload with the server away", async () => {
+    const r = rig();
+    r.server.menu = MENU;
+    r.host.refresh(); // the page opens with the switch off
+    const s = screen(r);
+    await s.load();
+    expect(r.idb.names()).toEqual([]);
+
+    expect(await r.host.setEnabled(true)).toBeNull(); // Till settings: tick, Close
+    await settle();
+    r.server.mode = 500; // the API stops; the web server's proxy answers for it
+    const order = await r.t.place([dosa("L1")], { table: "7" });
+    const sent = (await r.t.kitchen(order)) as QueuedOrder;
+    expect(wasQueued(sent)).toBe(true);
+    await r.t.pay(sent.order, "cash", 1000);
+
+    // Reload the page: a new host over the same browser.
+    r.host.pause();
+    const again = rig({ server: r.server, idb: r.idb, storage: r.storage, tag: "B", counters: r.t.counters });
+    again.host.refresh();
+    const after = screen(again);
+    await after.load();
+    expect(after.view).toEqual({ menu: MENU, error: null, loads: 1 });
+    expect(again.host.state().status).toMatchObject({ online: false });
+    const floor = await after.loadTables();
+    expect(floor.map((f) => [f.label, f.orders.map((o) => o.id)])).toEqual([["7", [order.id]]]);
+    expect(s.fetchTables).toHaveBeenCalledTimes(1); // learnt once, at switch-on
+  });
+
+  it("learns the venue's open orders with its first sync, which starts with the switch", async () => {
+    const r = rig();
+    // An order another till rang up earlier, still open.
+    const other = testTill({
+      server: r.server,
+      tag: "X",
+      run: PLAIN_ACTIONS.run,
+      counters: { nextSeq: 500, nextOrderNumber: 5001 },
+    });
+    const theirs = await other.place([dosa("X1")], { table: "3" });
+    r.host.refresh();
+    expect(await r.host.setEnabled(true)).toBeNull();
+    await vi.advanceTimersByTimeAsync(0); // nobody waits for the next tick
+    await settle();
+
+    r.server.mode = 500;
+    const list = await r.host.actions.openOrders(() => r.server.api.openOrders());
+    expect(list.map((o) => [o.id, o.table_label])).toEqual([[theirs.id, "3"]]);
+    // ...and it can be carried on with here.
+    const open = await r.host.actions.openOrder(theirs.id, () => r.server.api.getOrder("tok", theirs.id));
+    const more = await r.t.add(open, [dish("X2", "Garlic Naan", 450)]);
+    expect(more.lines.map((l) => l.id)).toEqual(["X1", "X2"]);
+    expect(more.total_cents).toBe(1850 + 450);
+  });
+
+  it("keeps the menu on screen even when the server was already away at switch-on", async () => {
+    const r = rig();
+    r.server.menu = MENU;
+    r.host.refresh();
+    const s = screen(r);
+    await s.load();
+    r.server.mode = "network"; // the outage is why the switch is being turned on
+    expect(await r.host.setEnabled(true)).toBeNull();
+    await settle();
+    expect(r.host.state().status).toMatchObject({ online: false }); // and the banner is up
+    await r.t.place([dosa("L1")]);
+
+    r.host.pause();
+    const again = rig({ server: r.server, idb: r.idb, storage: r.storage, tag: "B", counters: r.t.counters });
+    again.host.refresh();
+    const after = screen(again);
+    await after.load();
+    expect(after.view).toMatchObject({ menu: MENU, error: null });
+  });
+});
+
+describe("a till opened with the server away and no menu saved", () => {
+  it("says so in plain words, and loads the menu by itself once the server is back", async () => {
+    const storage = new FakeStorage();
+    storage.setItem(OFFLINE_KEY, "on");
+    const r = rig({ storage });
+    r.server.menu = MENU;
+    r.server.mode = 500;
+    r.host.refresh();
+    const s = screen(r);
+    await s.load();
+    expect(s.view).toEqual({ menu: null, error: NO_MENU, loads: 1 });
+    expect(r.host.state().status).toMatchObject({ online: false });
+
+    await vi.advanceTimersByTimeAsync(OFFLINE_EVERY_MS); // still away: nothing changes
+    await settle();
+    expect(s.view).toEqual({ menu: null, error: NO_MENU, loads: 1 });
+
+    r.server.mode = "up"; // nobody touches the till
+    await vi.advanceTimersByTimeAsync(OFFLINE_EVERY_MS);
+    await settle();
+    expect(r.host.state().status).toMatchObject({ online: true });
+    expect(s.view).toEqual({ menu: MENU, error: null, loads: 2 });
+
+    // And that menu is now kept: the next outage has it.
+    r.server.mode = 500;
+    expect(await r.host.actions.menu(() => r.server.api.tillMenu())).toEqual(MENU);
+  });
+
+  it("with the switch off the error is the server's own, word for word, and nothing is kept", async () => {
+    const r = rig();
+    r.host.refresh();
+    const s = screen(r);
+    const raw = new ApiError(500, "http_500", "Internal Server Error");
+    expect(await refusal(r.host.actions.menu(() => Promise.reject(raw)))).toBe(raw);
+    expect(friendlyError(raw)).toBe("Internal Server Error");
+    r.host.actions.prepare(MENU, s.loadTables);
+    await settle();
+    expect(s.fetchTables).not.toHaveBeenCalled();
+    expect(r.idb.names()).toEqual([]);
+    expect(r.host.state()).toBe(OFF);
   });
 });
 

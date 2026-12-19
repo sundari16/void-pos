@@ -38,6 +38,9 @@ export interface OfflineActions {
   openOrder(orderId: string, fetch: () => Promise<OrderResponse>): Promise<OrderResponse>;
   /** Keep the order on the till to carry on with offline. */
   remember(order: OrderResponse): void;
+  /** Make the till ready to carry on without the server: keep the menu the screen is
+   *  showing, and load the tables (with `loadTables`) if the till has never seen them. */
+  prepare(menu: TillMenu, loadTables: () => Promise<unknown>): void;
   /** The till's own copy of an order, if it has one. */
   localOrder(orderId: string): Promise<OrderResponse | null>;
 }
@@ -66,6 +69,12 @@ export function offlineActions(gate: Gate): OfflineActions {
       const now = gate.peek();
       if (now) now.remember(order);
       else if (now === undefined) void gate.ready().then((till) => till?.remember(order));
+    },
+    prepare(menu, loadTables) {
+      // Like remember: nothing is kept, and nothing is fetched, while the layer is off.
+      const now = gate.peek();
+      if (now) now.prepare(menu, loadTables);
+      else if (now === undefined) void gate.ready().then((till) => till?.prepare(menu, loadTables));
     },
     localOrder: (orderId) =>
       via(

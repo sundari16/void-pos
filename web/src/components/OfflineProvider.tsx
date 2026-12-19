@@ -24,6 +24,7 @@ import {
 import { PLAIN_ACTIONS, type OfflineActions } from "@/lib/offline/actions";
 import {
   bannerMain,
+  cameBackOnline,
   heldTickets,
   refusedProblems,
   seemsOnline,
@@ -34,7 +35,7 @@ import { browserIndexedDB, tabLock } from "@/lib/offline/browser";
 import { OFF, OfflineHost, WAITING_KEY, type HostState } from "@/lib/offline/host";
 import { syncApi } from "@/lib/offline/net";
 import { OFFLINE_KEY } from "@/lib/offline/settings";
-import type { OrderResponse } from "@/lib/types";
+import type { OrderResponse, TillMenu } from "@/lib/types";
 import { browserStore } from "@/lib/till";
 import { REVOKED_NOTICE, useTill } from "./TillProvider";
 
@@ -78,12 +79,14 @@ export function useOrderKept(
   unconfirmed: () => boolean,
   onFresh: (fresh: OrderResponse) => void,
 ): void {
-  const { actions, onOrders } = useOffline();
+  const { actions, onOrders, state } = useOffline();
   const latest = useRef({ unconfirmed, onFresh });
   latest.current = { unconfirmed, onFresh };
+  // `active`: also when offline working has just been switched on with the order on screen.
+  const active = state.active;
   useEffect(() => {
-    if (order) actions.remember(order);
-  }, [order, actions]);
+    if (order && active) actions.remember(order);
+  }, [order, actions, active]);
   const orderId = order?.id;
   useEffect(() => {
     if (!orderId) return;
@@ -94,6 +97,33 @@ export function useOrderKept(
       });
     });
   }, [orderId, onOrders, actions]);
+}
+
+/** For the order screen: make the till ready to carry on without the server as soon as
+ *  offline working is on (the switch has just been turned on, perhaps with the server
+ *  already away, or the page opened with it on). It keeps the menu on screen, and loads the
+ *  tables if the till has never seen them. Does nothing while offline working is off. */
+export function useTillReady(menu: TillMenu | null, loadTables: () => Promise<unknown>): void {
+  const { actions, state } = useOffline();
+  const active = state.active;
+  useEffect(() => {
+    if (menu && active) actions.prepare(menu, loadTables);
+  }, [menu, active, actions, loadTables]);
+}
+
+/** Run `then` each time the till, having worked offline, hears from the server again: the
+ *  screen loads afresh what it loaded, or couldn't, while the server was away. Never runs
+ *  while offline working is off. */
+export function useBackOnline(then: () => void): void {
+  const { state } = useOffline();
+  const before = useRef(state);
+  const latest = useRef(then);
+  latest.current = then;
+  useEffect(() => {
+    const back = cameBackOnline(before.current, state);
+    before.current = state;
+    if (back) latest.current();
+  }, [state]);
 }
 
 const serverState = () => OFF;

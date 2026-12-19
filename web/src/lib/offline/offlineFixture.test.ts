@@ -100,7 +100,7 @@ const choice = (n: number, parent: number, modifier: string, name: string, cents
 
 /** Ring the order up on a till that can't reach the server. */
 async function ringUp() {
-  const t = testTill();
+  const t = testTill({ businessDate: "2026-12-19" }); // the day in offlineFixture.json
   t.server.mode = "network";
 
   // Two thali, each with Butter Chicken, done Medium, with two extra ghee; and a dosa.

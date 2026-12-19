@@ -5,9 +5,11 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api";
-import type { OrderResponse } from "../types";
+import type { OrderResponse, TableStatus, TillMenu } from "../types";
 import {
   knowsMore,
+  NO_FLOOR,
+  NO_MENU,
   NOT_SAVED,
   NOT_SAVED_HERE,
   OFFLINE_EVERY_MS,
@@ -163,6 +165,111 @@ describe("when the server can't be reached", () => {
     expect(t.layer.status().notices.map((n) => n.text)).toEqual([
       "Order #1001: the kitchen ticket taken offline has printed",
     ]);
+  });
+});
+
+describe("a tap while the till is already offline", () => {
+  /** A till working offline whose next try of the server is slow to fail (a proxy waiting
+   *  on a server that isn't there), with that try under way. */
+  async function midAttempt() {
+    const t = testTill();
+    t.server.mode = "network";
+    const placed = await t.place([dosa("L1")]);
+    expect(t.layer.status().online).toBe(false);
+    const push = t.server.api.syncPush;
+    let giveUp = () => undefined as void;
+    const started = new Promise<void>((begun) => {
+      t.server.api.syncPush = () => {
+        begun();
+        return new Promise((_, reject) => {
+          giveUp = () => reject(bare(500));
+        });
+      };
+    });
+    const attempt = t.layer.syncNow();
+    await started;
+    const serverBack = () => {
+      t.server.api.syncPush = push;
+      t.server.mode = "up";
+    };
+    return { t, placed, attempt, giveUp: () => giveUp(), serverBack };
+  }
+
+  it("is saved at once, not after the try of the server then under way", async () => {
+    const { t, placed, attempt, giveUp, serverBack } = await midAttempt();
+    // The order being sent is the one the cashier is on: kitchen, cash, all while that try hangs.
+    const sent = queuedOrder(await t.kitchen(placed));
+    const paid = queuedOrder(await t.pay(sent, "cash"));
+    expect(paid.state).toBe("paid");
+    expect(t.layer.status().syncing).toBe(true); // the try is still going
+    expect(waiting(t.layer.status()).map((e) => e.event.type)).toEqual([
+      "order.placed",
+      "order.sent",
+      "order.paid",
+    ]);
+
+    giveUp();
+    expect(await attempt).toBe(false);
+    serverBack();
+    expect(await t.layer.syncNow()).toBe(true);
+    expect(t.server.tickets).toEqual([`ORDER ${placed.id} L1`]);
+    expect(t.server.orders.get(placed.id)?.state).toBe("paid");
+    expect(t.layer.status().entries).toEqual([]);
+  });
+
+  it("is refused at once when it needs the server", async () => {
+    const { t, placed, attempt, giveUp } = await midAttempt();
+    expect((await refusal(t.pay(placed, "external"))).detail).toBe(REFUSED.card);
+    expect((await refusal(t.voidOrder(placed))).detail).toBe(REFUSED.voidOrder);
+    expect(t.layer.status().syncing).toBe(true);
+    giveUp();
+    await attempt;
+  });
+
+  it("is sent straight after the sync that found the server back, when that sync missed it", async () => {
+    vi.useFakeTimers();
+    const t = testTill();
+    const placed = await t.place([dosa("L1")]); // on the server
+    t.layer.startLoop();
+    await vi.advanceTimersByTimeAsync(0);
+    t.server.mode = "network";
+    const more = await t.add(placed, [lassi("L2")]); // saved: the till is offline
+    expect(t.layer.status().online).toBe(false);
+
+    // The server is back, and the loop's next try is answering when the cashier taps again.
+    t.server.mode = "up";
+    const push = t.server.api.syncPush;
+    let answer = () => undefined as void;
+    let begun = false;
+    t.server.api.syncPush = async (token, events) => {
+      const acks = await push(token, events);
+      begun = true;
+      await new Promise<void>((go) => {
+        answer = go;
+      });
+      return acks;
+    };
+    // The rest of a sync takes a moment, as it does over a network.
+    const pull = t.server.api.syncPull;
+    t.server.api.syncPull = async (token, cursor) => {
+      await new Promise((go) => setTimeout(go, 50));
+      return pull(token, cursor);
+    };
+    await vi.advanceTimersByTimeAsync(OFFLINE_EVERY_MS);
+    expect(begun).toBe(true);
+    t.server.api.syncPush = push;
+    queuedOrder(await t.kitchen(more)); // saved at once: the till hasn't heard the answer yet
+    expect(t.server.tickets).toEqual([]);
+
+    answer();
+    await vi.advanceTimersByTimeAsync(50); // that sync ends without the kitchen send
+    expect(t.layer.status().online).toBe(true);
+    expect(t.server.tickets).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1); // and another runs at once, not at the next tick
+    expect(t.server.tickets).toEqual([`ORDER ${placed.id} L1,L2`]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(t.layer.status().entries).toEqual([]);
+    t.layer.stop();
   });
 });
 
@@ -577,6 +684,73 @@ describe("what the till allows while offline", () => {
     expect(fetchOrder).not.toHaveBeenCalled(); // offline: straight from the till
     await expect(t.layer.openOrder("O-unknown", fetchOrder)).rejects.toThrow(NOT_SAVED_HERE);
     expect(await t.layer.menu(fetchMenu)).toEqual(menu);
+  });
+});
+
+describe("a till made ready as soon as offline working is on", () => {
+  // What the order screen was already showing when the switch was turned on.
+  const MENU = {
+    timezone: "Australia/Brisbane",
+    items: [{ id: "I1", name: "Masala Dosa" }],
+    groups: [],
+  } as unknown as TillMenu;
+  const FLOOR: TableStatus[] = [
+    { id: "T7", location_id: TILL.locationId, label: "7", area: null, seats: 4, orders: [] },
+  ];
+  /** The same till after a page reload: a new layer over what is saved on the device. */
+  const reload = (t: TestTill) => testTill({ server: t.server, store: t.store, tag: "B" });
+  const never = () => Promise.resolve([]);
+
+  it("keeps the menu already on screen, so a reload without the server still shows it", async () => {
+    const t = testTill();
+    t.layer.prepare(MENU, never);
+    await tick();
+    t.server.mode = 500; // the API is down behind the web server's proxy
+    await ringUpOffline(t, "L1");
+
+    const after = reload(t);
+    expect(await after.layer.menu(() => after.server.api.tillMenu())).toEqual(MENU);
+    expect(after.layer.status().online).toBe(false);
+  });
+
+  it("keeps that menu even when the server was already away at switch-on", async () => {
+    const t = testTill();
+    t.server.mode = "network";
+    t.layer.prepare(MENU, () => t.layer.tables(() => Promise.reject(bare(500))));
+    await tick();
+    expect(t.layer.status().online).toBe(false); // and it has found out it is offline
+    expect(await reload(t).layer.menu(() => t.server.api.tillMenu())).toEqual(MENU);
+  });
+
+  it("learns the tables then, once, so the tables view works offline from the start", async () => {
+    const t = testTill();
+    const fetchTables = vi.fn(() => Promise.resolve(FLOOR));
+    const loadTables = vi.fn(() => t.layer.tables(fetchTables));
+    t.layer.prepare(MENU, loadTables);
+    await tick();
+    expect(fetchTables).toHaveBeenCalledTimes(1);
+    // The menu is refreshed every few minutes: the tables are not fetched again for that.
+    t.layer.prepare({ ...MENU }, loadTables);
+    await tick();
+    expect(loadTables).toHaveBeenCalledTimes(1);
+
+    t.server.mode = "network";
+    const seated = await t.place([dosa("L1")], { table: "7" });
+    const floor = await reload(t).layer.tables(() => Promise.reject(bare(500)));
+    expect(floor.map((f) => [f.label, f.orders.map((o) => o.id)])).toEqual([["7", [seated.id]]]);
+  });
+
+  it("without any of that, says in plain words that the menu and the tables aren't saved yet", async () => {
+    const t = testTill();
+    t.server.mode = 500;
+    const noMenu = await refusal(t.layer.menu(() => t.server.api.tillMenu()));
+    expect([noMenu.code, noMenu.detail]).toEqual(["needs_server", NO_MENU]);
+    expect(NO_MENU).toBe("This till hasn't saved the menu yet. It will show as soon as the server is back.");
+    expect((await refusal(t.layer.tables(() => Promise.reject(bare(500))))).detail).toBe(NO_FLOOR);
+    // An error the server itself gave is shown as the server gave it.
+    t.server.mode = "up";
+    const own = new ApiError(500, "internal_error", "Something went wrong on the server.");
+    expect(await refusal(t.layer.menu(() => Promise.reject(own)))).toBe(own);
   });
 });
 
