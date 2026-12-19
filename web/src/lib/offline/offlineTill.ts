@@ -47,6 +47,8 @@ export const NOT_SAVED =
 export const NO_FLOOR =
   "The tables can't be shown while the till is offline: this till hasn't seen them yet. " +
   "Type the table on the order instead.";
+export const NO_MENU =
+  "This till hasn't saved the menu yet. It will show as soon as the server is back.";
 
 /** An action refused because the till is offline (or the order's saved changes haven't
  *  reached the server yet): not an error of the server's, and nothing was sent. */
@@ -109,6 +111,10 @@ export class OfflineTill {
   private running: Promise<boolean> | null = null;
   /** Orders the sync now running is sending changes for and refreshing from the server. */
   private readonly settling = new Set<string>();
+  /** An action was saved while a sync was running, which may not have seen it. */
+  private missed = false;
+  /** The menu last kept on the till, to not write the very same one again. */
+  private lastMenu: TillMenu | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private looping = false;
   private stopped = false;
@@ -264,6 +270,9 @@ export class OfflineTill {
   syncNow(): Promise<boolean> {
     this.running ??= this.alone().finally(() => {
       this.running = null;
+      // What was saved while it ran goes now that the server is there, not at the next tick.
+      if (this.missed && this.current.online) this.wake();
+      this.missed = false;
     });
     return this.running;
   }
@@ -357,6 +366,7 @@ export class OfflineTill {
       identity,
       record: async (kind, orderId, fallback, build) => {
         const view = await this.sync.record(kind, orderId, fallback, build);
+        if (this.running) this.missed = true;
         await this.refresh().catch(() => undefined); // it is saved; the count catches up
         // Online but saved behind earlier changes: push now rather than at the next tick.
         if (this.current.online) this.wake();
@@ -378,8 +388,13 @@ export class OfflineTill {
     let queuedHere: boolean;
     try {
       // A sync that is sending this order's saved changes finishes first, so the server's
-      // answer to this action is never overtaken by an older copy of the order.
-      if (orderId !== null && this.settling.has(orderId) && this.running) await this.running;
+      // answer to this action is never overtaken by an older copy of the order. Not while
+      // the server is known to be away: that sync is one more try to reach it, which can
+      // take as long as the request's time limit, and the action is saved (or refused) on
+      // the till without it. A tap must never wait on that try.
+      if (this.current.online && orderId !== null && this.settling.has(orderId) && this.running) {
+        await this.running;
+      }
       queuedHere = orderId !== null && (await this.hasQueued(orderId));
     } catch {
       return runCommand(o); // the device store can't be read: the till as it is without it
@@ -560,15 +575,36 @@ export class OfflineTill {
     try {
       const menu = await fetch();
       this.heard();
-      void this.deps.store.setMeta(MENU_KEY, JSON.stringify(menu)).catch(() => undefined);
+      this.keepMenu(menu);
       return menu;
     } catch (err) {
       this.note(err);
       if (!isUnreachable(err)) throw err;
       const kept = await this.kept<TillMenu>(MENU_KEY);
-      if (!kept) throw err;
+      if (!kept) throw refusedOffline(NO_MENU);
+      this.lastMenu = kept;
       return kept;
     }
+  }
+
+  private keepMenu(menu: TillMenu): void {
+    if (menu === this.lastMenu) return;
+    this.lastMenu = menu;
+    void this.deps.store.setMeta(MENU_KEY, JSON.stringify(menu)).catch(() => {
+      if (this.lastMenu === menu) this.lastMenu = null;
+    });
+  }
+
+  /** Make the till ready to carry on without the server from the moment offline working is
+   *  switched on, not from the next time the screen happens to load something: keep the
+   *  menu the screen is showing (the server may already be away), and fetch the table
+   *  layout if the till has never seen it. */
+  prepare(menu: TillMenu, loadTables: () => Promise<unknown>): void {
+    if (this.stopped) return;
+    this.keepMenu(menu);
+    void (async () => {
+      if (this.current.online && (await this.kept(TABLES_KEY)) === null) await loadTables();
+    })().catch(() => undefined);
   }
 
   private async kept<T>(key: string): Promise<T | null> {

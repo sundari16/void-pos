@@ -34,6 +34,7 @@ import type {
 import {
   addLinesEvent,
   adjustEvent,
+  businessDate,
   kitchenEvent,
   payEvent,
   placeEvent,
@@ -269,7 +270,9 @@ export class FakeServer {
     },
     syncPull: async (_t: string, cursor: string | null): Promise<PullResponse> => {
       this.arrive("pull");
-      return { events: [], next_cursor: cursor, has_more: false };
+      // The location's events after the cursor, whichever till they came from.
+      const events = [...this.log.values()].slice(Number(cursor ?? 0));
+      return { events, next_cursor: String(this.log.size), has_more: false };
     },
     me: async (): Promise<DeviceSession> => {
       this.arrive("me");
@@ -335,6 +338,9 @@ export interface TestTillOptions {
   tag?: string;
   /** Send the actions through this instead of the till's own layer (the host's actions). */
   run?: OfflineActions["run"];
+  /** The business day orders are rung up on: today, as on the real till (which only carries
+   *  today's and yesterday's orders), unless a test needs one fixed day. */
+  businessDate?: string;
 }
 
 /** A till that drives the offline layer exactly as the order screen does. */
@@ -369,7 +375,7 @@ export function testTill(opts: TestTillOptions = {}): TestTill {
             order_number: counters.nextOrderNumber++,
             channel: o.deliveryApp ? "aggregator" : "pos",
             fulfillment: o.deliveryApp ? "delivery" : "dine_in",
-            business_date: "2026-12-19",
+            business_date: opts.businessDate ?? businessDate(TILL.timezone),
             table_label: o.table ?? null,
             lines,
           }),

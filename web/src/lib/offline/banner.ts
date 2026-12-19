@@ -132,6 +132,12 @@ export function seemsOnline(state: HostState): boolean {
   return state.status?.online ?? true;
 }
 
+/** The till was working offline and the server has just answered again: the moment for a
+ *  screen to load afresh what it loaded, or couldn't, while the server was away. */
+export function cameBackOnline(before: HostState, after: HostState): boolean {
+  return before.status?.online === false && after.status?.online === true;
+}
+
 /** Leaving the page now could leave the till unable to open again until the server is back. */
 export function warnBeforeLeaving(state: HostState): boolean {
   return state.active && state.status !== null && !state.status.online;

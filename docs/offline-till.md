@@ -26,6 +26,11 @@ On the till itself:
 The setting is kept in that browser on that device. Another browser, or another device, is
 another till and has its own switch.
 
+The till is ready from that moment. It keeps the menu that is on its screen, fetches the
+tables, and starts learning the venue's open orders. You can also turn it on once an outage
+has already started: the till then keeps the menu on its screen and everything rung up from
+then on, but it can't learn the tables or other tills' open orders until the server is back.
+
 It needs a normal browser window. In a private (incognito) window, or where the browser has
 been told not to keep site data, the switch won't turn on and says why.
 
@@ -56,8 +61,12 @@ button; you don't need to use it, because the till keeps trying by itself every 
 | Send to the kitchen | Saved. **Nothing prints yet.** The order panel says: *Saved on this till. The kitchen ticket will print when the connection is back; until then, tell the kitchen yourself.* |
 | Take cash, in full or in part, with a tip | Saved. The order shows as paid. |
 | Add or take off the public-holiday surcharge | Saved. |
-| Open orders, and the tables view | Shows the orders this till knows about (see the limits below). The tables view needs the till to have shown the tables at least once while online. |
+| Open orders, and the tables view | Shows the orders this till knows about (see the limits below). The tables view needs the till to have fetched the tables, which it does when the switch is turned on with the server answering. |
 | The menu | As it was when the till last loaded it. |
+
+A till with no saved menu at all (its browser data was cleared, say) shows *Couldn't load the
+menu: This till hasn't saved the menu yet. It will show as soon as the server is back.* It
+loads the menu by itself when the server returns.
 
 ### What is refused, and what the till says
 
@@ -88,7 +97,8 @@ The till notices by itself, usually within about eight seconds. Then it:
    now**, one for each send, once each. Warn the kitchen: tickets for food already served
    will come out in a burst.
 3. Refreshes the orders it changed, so the till shows them as the server has them.
-4. Clears the banner. While it is sending, the banner is blue and says *Back online. Sending
+4. Loads the menu afresh, so dishes marked sold out in the meantime show as sold out.
+5. Clears the banner. While it is sending, the banner is blue and says *Back online. Sending
    3 actions saved on this till…*
 
 A note such as *Order #1042: the kitchen ticket taken offline has printed* stays on screen

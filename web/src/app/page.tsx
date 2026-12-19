@@ -53,7 +53,12 @@ import { AdjustPanel, type NewAdjustment } from "@/components/AdjustPanel";
 import { DeliveryAppStart } from "@/components/DeliveryAppStart";
 import { ItemDialog } from "@/components/ItemDialog";
 import { MenuGrid } from "@/components/MenuGrid";
-import { useOffline, useOrderKept } from "@/components/OfflineProvider";
+import {
+  useBackOnline,
+  useOffline,
+  useOrderKept,
+  useTillReady,
+} from "@/components/OfflineProvider";
 import { OpenOrders } from "@/components/OpenOrders";
 import { TablesPanel } from "@/components/TablesPanel";
 import { OrderTicket } from "@/components/OrderTicket";
@@ -184,13 +189,21 @@ export default function PosPage() {
     return () => clearInterval(tick);
   }, [timezone]);
 
+  // Offline working only: each time the till comes back online, what was loaded (or
+  // couldn't be) while the server was away is loaded afresh.
+  const [cameBack, setCameBack] = useState(0);
+  useBackOnline(() => {
+    void loadMenu();
+    setCameBack((n) => n + 1);
+  });
+
   useEffect(() => {
     if (!token) return;
     api
       .stripeConfig(token)
       .then((c) => setStripeOn(c.enabled))
       .catch(() => setStripeOn(false));
-  }, [token]);
+  }, [token, cameBack]);
 
   const loadOpenOrders = useCallback(
     () =>
@@ -207,6 +220,9 @@ export default function PosPage() {
         : Promise.resolve([]),
     [token, locationId, offline],
   );
+  // Offline working only: the till keeps the menu on screen from the moment it is switched
+  // on, and learns the tables then if it has never shown them.
+  useTillReady(menu, loadTables);
 
   /** Send a till command. `plan` says what offline working does with it when the server
    *  can't be reached: save it on the till, or refuse it. */
@@ -1044,6 +1060,7 @@ export default function PosPage() {
       )}
       {showOpen && (
         <OpenOrders
+          key={cameBack}
           load={loadOpenOrders}
           onPick={(o) => void openOrder(o.id)}
           onClose={() => setShowOpen(false)}
@@ -1051,6 +1068,7 @@ export default function PosPage() {
       )}
       {showTables && (
         <TablesPanel
+          key={cameBack}
           load={loadTables}
           onSeat={(t) => seatAt(t.label)}
           onPick={(o) => void openOrder(o.id)}
