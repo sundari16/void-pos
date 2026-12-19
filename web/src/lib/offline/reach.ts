@@ -2,11 +2,20 @@
 // request that hangs.
 //
 // The web till talks to the API through the web server that served it (/api is proxied), so
-// an outage shows up in one of two ways: the request never gets an answer (the venue PC is
-// off or restarting, the Wi-Fi dropped), or the web server answers for an API that is away
-// (a gateway error). Either way the Void POS API said nothing, so the till may carry on
-// offline. An answer from the API itself always carries its own error `code`
-// (src/void_pos/api/errors.py), 5xx included: that is the server speaking, never an outage.
+// an outage shows up in one of three ways:
+//   - the request never gets an answer (the venue computer is off or restarting, the Wi-Fi
+//     dropped): a network error, or the time limit below;
+//   - a gateway in front of the API answers for it with 502, 503 or 504;
+//   - the till's own web server answers for an API that is away. Next's proxy does that with
+//     a bare 500 "Internal Server Error" (next/dist/server/lib/router-utils/proxy-request.js),
+//     not a 502.
+// In each case the Void POS API itself said nothing, so the till may carry on offline.
+//
+// An answer from the API always carries the API's own error `code`
+// (src/void_pos/api/errors.py), its 5xx included: "the kitchen printer isn't answering" is a
+// 503 with `printer_unavailable`, and an unexpected failure is a 500 with `internal_error`.
+// That is the server speaking, never an outage, and the till shows it as it always has. A
+// 4xx is never an outage, whoever sent it.
 
 import { ApiError } from "../api";
 
@@ -16,13 +25,16 @@ export const REQUEST_TIMEOUT_MS = 15_000;
 /** Sync requests carry whole batches: give them longer. */
 export const SYNC_TIMEOUT_MS = 30_000;
 
-/** The request got no answer from the Void POS API: a network error, or a gateway (the
- *  till's own web server, a reverse proxy) answering 5xx in the API's place. Never a 4xx,
- *  and never an error the API itself returned. */
+/** The request got no answer from the Void POS API: a network error (or the time limit), or
+ *  a 5xx that something in front of the API sent in its place. Never a 4xx, and never an
+ *  error the API itself returned. */
 export function isUnreachable(err: unknown): boolean {
   if (!(err instanceof ApiError)) return false;
   if (err.status === 0) return err.code === "network_error";
-  return err.status >= 500 && err.code === `http_${err.status}`;
+  if (err.status < 500) return false;
+  // The API client names an error `http_<status>` only when the answer had no `code` of the
+  // API's own (lib/api.ts): a gateway's page, or the proxy's plain text.
+  return err.code === `http_${err.status}`;
 }
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;

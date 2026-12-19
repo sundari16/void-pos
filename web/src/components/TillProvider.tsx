@@ -45,6 +45,9 @@ interface TillContextValue {
   seqAfter: (lastSeq: number) => number;
   /** Resync after order_number_used and return a fresh order number. */
   orderNumberAfter: (next: number) => number;
+  /** Move the counters past what the till has saved to send later (never back); takes
+   *  nothing. Only offline working calls this. */
+  catchUp: (lastSeq: number, nextOrderNumber: number) => void;
 }
 
 const TillContext = createContext<TillContextValue | null>(null);
@@ -127,6 +130,14 @@ export function TillProvider({ children }: { children: ReactNode }) {
         const [number, next] = takeOrderNumber(resyncOrderNumber(paired(), nextNumber));
         commit(next);
         return number;
+      },
+      catchUp(lastSeq, nextOrderNumber) {
+        if (!current.current) return;
+        const now = paired();
+        const next = resyncOrderNumber(resyncSeq(now, lastSeq), nextOrderNumber);
+        if (next.nextSeq !== now.nextSeq || next.nextOrderNumber !== now.nextOrderNumber) {
+          commit(next);
+        }
       },
     };
   }, [till, ready, notice, commit, unpair]);

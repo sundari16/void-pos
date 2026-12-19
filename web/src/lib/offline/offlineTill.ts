@@ -1,9 +1,10 @@
 // The web till's offline layer, for one paired till with offline working switched on.
 //
 // It sits between the order screen and the server. While the server answers, every action
-// goes to it through the same route as before. When an action can't reach the server, the
-// till goes offline: an action the till may take on its own (plans.ts) is saved on the
-// device with the ids it already minted, and the order is shown as the server will have it.
+// goes to it through the same route as before. When an action can't reach the server
+// (reach.ts says what that means), the till goes offline: an action the till may take on its
+// own (plans.ts) is saved on the device with the ids it already minted, and the order is
+// shown as the server will have it; anything else is refused with a plain reason.
 // A loop keeps trying the server; once it answers, what was saved is pushed in the order it
 // happened (placements first, kitchen sends through their own route so the ticket prints),
 // each order is refreshed from the server, and the till is online again. Everything pushed
@@ -22,7 +23,7 @@ import type {
   TableStatus,
   TillMenu,
 } from "../types";
-import { businessDate, needsServer, seedOccurred, type TillIdentity } from "./events";
+import { businessDate, seedOccurred, type TillIdentity } from "./events";
 import { localTables, mergeOpenOrders, tablesOnly } from "./openOrders";
 import type { Plan, Recorder } from "./plans";
 import { summaryOf } from "./projection";
@@ -43,6 +44,15 @@ export const NOT_SAVED_HERE =
 export const NOT_SAVED =
   "The server can't be reached and this till couldn't save the action on this device, so it " +
   "has NOT been taken. Tap again to retry.";
+export const NO_FLOOR =
+  "The tables can't be shown while the till is offline: this till hasn't seen them yet. " +
+  "Type the table on the order instead.";
+
+/** An action refused because the till is offline (or the order's saved changes haven't
+ *  reached the server yet): not an error of the server's, and nothing was sent. */
+export function refusedOffline(message: string): ApiError {
+  return new ApiError(0, "needs_server", message);
+}
 
 export interface OfflineDeps {
   store: TillStore;
@@ -55,6 +65,9 @@ export interface OfflineDeps {
   onUnauthorized: () => void;
   /** Move the till's counters past what is already saved to send (never back). */
   catchUp: (lastSeq: number, lastOrderNumber: number) => void;
+  /** Run a sync while no other tab of this till is running one; null when another is (two
+   *  tabs share the saved actions, and sending them from both at once helps nobody). */
+  lock?: <T>(task: () => Promise<T>) => Promise<T | null>;
 }
 
 export interface OfflineStatus {
@@ -65,6 +78,8 @@ export interface OfflineStatus {
   entries: OutboxEntry[];
   /** What the last syncs had to say (a ticket printed, a change lost to another till). */
   notices: Notice[];
+  /** Order id -> order number, for the saved actions that have a problem to show. */
+  orderNumbers: Record<string, number>;
 }
 
 export function waiting(status: OfflineStatus): OutboxEntry[] {
@@ -77,7 +92,14 @@ export function refused(status: OfflineStatus): OutboxEntry[] {
 
 export class OfflineTill {
   readonly sync: TillSync;
-  private current: OfflineStatus = { online: true, syncing: false, entries: [], notices: [] };
+  private readonly api: SyncApi;
+  private current: OfflineStatus = {
+    online: true,
+    syncing: false,
+    entries: [],
+    notices: [],
+    orderNumbers: {},
+  };
   private readonly watchers = new Set<() => void>();
   private readonly orderWatchers = new Set<(orderIds: string[]) => void>();
   private running: Promise<boolean> | null = null;
@@ -88,9 +110,10 @@ export class OfflineTill {
   private stopped = false;
 
   constructor(private readonly deps: OfflineDeps) {
+    this.api = this.watched(deps.api);
     this.sync = new TillSync({
       store: deps.store,
-      api: this.watched(deps.api),
+      api: this.api,
       till: deps.till,
       seqAfter: deps.seqAfter,
       orderNumberAfter: deps.orderNumberAfter,
@@ -128,7 +151,21 @@ export class OfflineTill {
 
   private async refresh(): Promise<void> {
     const next = await this.deps.store.entries();
-    if (!sameEntries(this.current.entries, next)) this.set({ entries: next });
+    if (sameEntries(this.current.entries, next)) return;
+    this.set({ entries: next, orderNumbers: await this.numbersFor(next) });
+  }
+
+  /** The order numbers of the saved actions the banner has something to say about: the
+   *  ones the server refused, or answered with a problem (a printer that is off). */
+  private async numbersFor(entries: OutboxEntry[]): Promise<Record<string, number>> {
+    const numbers: Record<string, number> = {};
+    for (const entry of entries) {
+      const id = entryOrderId(entry);
+      if (!id || id in numbers || (entry.status === "pending" && entry.error === null)) continue;
+      const order = await this.deps.store.order(id).catch(() => null);
+      if (order) numbers[id] = order.order_number;
+    }
+    return numbers;
   }
 
   /** The server answered (even to refuse): the till is online. */
@@ -183,7 +220,7 @@ export class OfflineTill {
     const { lastSeq, lastOrderNumber } = queuedCounters(all);
     this.deps.catchUp(lastSeq, lastOrderNumber);
     await this.sync.prune();
-    this.set({ entries: all });
+    this.set({ entries: all, orderNumbers: await this.numbersFor(all) });
   }
 
   /** Keep in step with the server: often while offline (to notice it coming back), less
@@ -220,10 +257,19 @@ export class OfflineTill {
 
   /** Sync now; resolves to whether the server was reached and took everything it could. */
   syncNow(): Promise<boolean> {
-    this.running ??= this.runSync().finally(() => {
+    this.running ??= this.alone().finally(() => {
       this.running = null;
     });
     return this.running;
+  }
+
+  private async alone(): Promise<boolean> {
+    if (!this.deps.lock) return this.runSync();
+    const reached = await this.deps.lock(() => this.runSync());
+    if (reached !== null) return reached;
+    // Another tab is sending: show what it has got through, and look again next time.
+    await this.refresh().catch(() => undefined);
+    return this.current.online;
   }
 
   private async runSync(): Promise<boolean> {
@@ -260,10 +306,22 @@ export class OfflineTill {
     if (orderIds.length) for (const watcher of this.orderWatchers) watcher(orderIds);
   }
 
-  /** Forget a refused action the cashier has seen. */
+  /** Forget a saved action for good: one the server refused, once the cashier has seen it,
+   *  or a kitchen ticket that keeps failing to print. The order is then shown as the server
+   *  has it (without that action), if the server can be asked. */
   async discard(eventId: string): Promise<void> {
+    const entry = this.current.entries.find((e) => e.event.event_id === eventId);
+    const orderId = entry ? entryOrderId(entry) : null;
     await this.sync.discard(eventId);
     await this.refresh();
+    const till = this.deps.till();
+    if (!orderId || !till || !this.current.online || (await this.hasQueued(orderId))) return;
+    try {
+      await this.sync.remember(await this.api.getOrder(till.token, orderId));
+      this.tell([orderId]);
+    } catch {
+      // Not on the server, or the server is away: the next sync catches up.
+    }
   }
 
   dismissNotices(): void {
@@ -327,7 +385,7 @@ export class OfflineTill {
       // A fresh one waits for the server, and for this order's saved changes to get there.
       // An unconfirmed earlier attempt may have reached the server: that one is always
       // resent as it was.
-      if (offline && (o.pending.current === null || queuedHere)) throw this.refusal(plan);
+      if (offline && (o.pending.current === null || queuedHere)) throw refusedOffline(plan.refusal);
       if (orderId !== null && queuedHere) {
         await this.syncNow();
         if (await this.hasQueued(orderId)) throw new ApiError(409, "sync_pending", SYNC_PENDING);
@@ -376,20 +434,16 @@ export class OfflineTill {
     return "answer" in saved ? (saved.answer as Q) : (answer as R);
   }
 
-  private refusal<B, Q>(plan: Plan<B, Q>): ApiError {
-    return plan.refusal ? new ApiError(0, "needs_server", plan.refusal) : needsServer(plan.what);
-  }
-
   /** Something only the server can do, outside the commands (a receipt, the sold-out switch,
-   *  a delivery-app code check, starting a card payment): refused with a plain message while
-   *  the till is offline. Given an order, it also waits for that order's saved changes to
-   *  reach the server first. */
-  async direct<T>(what: string, call: () => Promise<T>, orderId?: string): Promise<T> {
+   *  a delivery-app code check, starting a card payment): refused with `refusal` while the
+   *  till is offline. Given an order, it also waits for that order's saved changes to reach
+   *  the server first. */
+  async direct<T>(refusal: string, call: () => Promise<T>, orderId?: string): Promise<T> {
     if (this.stopped) return call();
-    if (!this.current.online) throw needsServer(what);
+    if (!this.current.online) throw refusedOffline(refusal);
     if (orderId !== undefined && (await this.hasQueued(orderId).catch(() => false))) {
       await this.syncNow();
-      if (!this.current.online) throw needsServer(what);
+      if (!this.current.online) throw refusedOffline(refusal);
       if (await this.hasQueued(orderId).catch(() => false)) {
         throw new ApiError(409, "sync_pending", SYNC_PENDING);
       }
@@ -404,10 +458,16 @@ export class OfflineTill {
     }
   }
 
-  /** Keep the order on the till (with its saved changes folded in) to carry on with offline. */
+  /** Keep the order the screen is showing on the till (with its saved changes folded in),
+   *  to carry on with offline. The screen's copy can be older than the till's: another till
+   *  added to the order and this till pulled that since. Then the till's copy stays. */
   remember(order: OrderResponse): void {
     if (this.stopped) return;
-    void this.sync.remember(order).catch(() => undefined);
+    void (async () => {
+      const held = await this.deps.store.order(order.id);
+      if (held && knowsMore(held, order)) return;
+      await this.sync.remember(order);
+    })().catch(() => undefined);
   }
 
   localOrder(orderId: string): Promise<OrderResponse | null> {
@@ -484,7 +544,7 @@ export class OfflineTill {
       }
     }
     const kept = await this.kept<DiningTable[]>(TABLES_KEY);
-    if (!kept) throw needsServer("The floor view");
+    if (!kept) throw refusedOffline(NO_FLOOR);
     return localTables(kept, await this.sync.openOrders());
   }
 
@@ -514,6 +574,20 @@ export class OfflineTill {
       return null;
     }
   }
+}
+
+/** `held` has a line, payment or refund that `shown` hasn't. Those are only ever added to
+ *  an order (an item taken off stays, marked removed), so `shown` is the older copy. */
+export function knowsMore(held: OrderResponse, shown: OrderResponse): boolean {
+  const lacks = (have: string[], want: string[]) => {
+    const known = new Set(have);
+    return want.some((id) => !known.has(id));
+  };
+  return (
+    lacks(shown.lines.map((l) => l.id), held.lines.map((l) => l.id)) ||
+    lacks(shown.payments.map((p) => p.payment_id), held.payments.map((p) => p.payment_id)) ||
+    lacks(shown.refunds.map((r) => r.refund_id), held.refunds.map((r) => r.refund_id))
+  );
 }
 
 function sameEntries(a: OutboxEntry[], b: OutboxEntry[]): boolean {

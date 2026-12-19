@@ -1,10 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError } from "@/lib/api";
-import { friendlyError, runCommand, type Pending } from "@/lib/commands";
+import { ApiError } from "@/lib/api";
+import { friendlyError, type Pending } from "@/lib/commands";
 import { groupsFor, localClock, type ChosenModifier } from "@/lib/menu";
 import { formatCents } from "@/lib/money";
+import { ticketWaiting } from "@/lib/offline/banner";
+import { tillApi as api } from "@/lib/offline/net";
+import { KITCHEN_SAVED, queue, REFUSED, wasQueued, type Plan } from "@/lib/offline/plans";
 import { providerLabel, type PayMethod } from "@/lib/payments";
 import {
   orderHeading,
@@ -50,6 +53,7 @@ import { AdjustPanel, type NewAdjustment } from "@/components/AdjustPanel";
 import { DeliveryAppStart } from "@/components/DeliveryAppStart";
 import { ItemDialog } from "@/components/ItemDialog";
 import { MenuGrid } from "@/components/MenuGrid";
+import { useOffline, useOrderKept } from "@/components/OfflineProvider";
 import { OpenOrders } from "@/components/OpenOrders";
 import { TablesPanel } from "@/components/TablesPanel";
 import { OrderTicket } from "@/components/OrderTicket";
@@ -62,6 +66,7 @@ import { ReceiptDialog } from "@/components/ReceiptDialog";
 import { RefundDialog, type RefundChoice } from "@/components/RefundDialog";
 import { RemoveItemDialog } from "@/components/RemoveItemDialog";
 import { StripeCardDialog } from "@/components/StripeCardDialog";
+import { NeedsServerButton, TillSettings } from "@/components/TillSettings";
 import { VoidPanel } from "@/components/VoidPanel";
 import { REVOKED_NOTICE, useTill } from "@/components/TillProvider";
 
@@ -104,6 +109,8 @@ type Busy =
 
 export default function PosPage() {
   const { till, ready, command, orderNumber, orderNumberAfter, seqAfter, unpair } = useTill();
+  // Offline working (off by default): with it off these are the plain calls they wrap.
+  const { actions: offline, online, refuse, state: offlineState } = useOffline();
 
   const [menu, setMenu] = useState<TillMenu | null>(null);
   const [menuError, setMenuError] = useState<string | null>(null);
@@ -153,7 +160,7 @@ export default function PosPage() {
   const loadMenu = useCallback(async () => {
     if (!token || !locationId) return;
     try {
-      const fresh = await api.tillMenu(token, locationId);
+      const fresh = await offline.menu(() => api.tillMenu(token, locationId));
       setMenu(fresh);
       setNow(localClock(fresh.timezone));
       setMenuError(null);
@@ -161,7 +168,7 @@ export default function PosPage() {
       if (err instanceof ApiError && err.status === 401) unpair(REVOKED_NOTICE);
       else setMenuError(friendlyError(err));
     }
-  }, [token, locationId, unpair]);
+  }, [token, locationId, unpair, offline]);
 
   // Load the menu, then keep it fresh: an item switched off greys out within minutes,
   // and the clock moves items in and out of their windows.
@@ -186,29 +193,41 @@ export default function PosPage() {
   }, [token]);
 
   const loadOpenOrders = useCallback(
-    () => (token && locationId ? api.openOrders(token, locationId) : Promise.resolve([])),
-    [token, locationId],
+    () =>
+      token && locationId
+        ? offline.openOrders(() => api.openOrders(token, locationId))
+        : Promise.resolve([]),
+    [token, locationId, offline],
   );
 
   const loadTables = useCallback(
-    () => (token && locationId ? api.tables(token, locationId) : Promise.resolve([])),
-    [token, locationId],
+    () =>
+      token && locationId
+        ? offline.tables(() => api.tables(token, locationId))
+        : Promise.resolve([]),
+    [token, locationId, offline],
   );
 
-  function send<B extends CommandIn, R>(
+  /** Send a till command. `plan` says what offline working does with it when the server
+   *  can't be reached: save it on the till, or refuse it. */
+  function send<B extends CommandIn, R, Q = never>(
     pending: Pending<B>,
     build: () => B,
     call: (body: B) => Promise<R>,
+    plan?: Plan<NoInfer<B>, Q>,
     repair?: (err: ApiError, body: B) => B | null,
-  ): Promise<R> {
-    return runCommand({
-      pending,
-      build,
-      send: call,
-      seqAfter,
-      onUnauthorized: () => unpair(REVOKED_NOTICE),
-      repair,
-    });
+  ): Promise<R | Q> {
+    return offline.run(
+      {
+        pending,
+        build,
+        send: call,
+        seqAfter,
+        onUnauthorized: () => unpair(REVOKED_NOTICE),
+        repair,
+      },
+      plan,
+    );
   }
 
   function askPin(title: string, error?: string): Promise<string | null> {
@@ -235,6 +254,16 @@ export default function PosPage() {
   }
 
   const order = placed?.order ?? null;
+  // Offline working keeps the order on the till, and shows it afresh once a sync has caught
+  // it up with the server (unless a command for it is still unconfirmed).
+  useOrderKept(
+    order,
+    () =>
+      [pendingAdd, pendingKitchen, pendingPay, pendingVoid, pendingRemove].some(
+        (ref) => ref.current !== null,
+      ) || [pendingAdjust, pendingUnadjust, pendingRefund].some((ref) => ref.current !== null),
+    (fresh) => update(fresh.id, (p) => ({ ...p, order: fresh })),
+  );
   // While a placement or addition is unconfirmed (the server may or may not have it), the
   // draft is frozen: tapping again must resend exactly what was sent, never a changed one.
   const unconfirmed =
@@ -296,6 +325,7 @@ export default function PosPage() {
           lines: toLineIns(draft),
         }),
         (body) => api.placeOrder(till.token, body),
+        queue.place(appOrder !== null),
         (err, body) => {
           const next = err.body.next_order_number;
           return err.code === "order_number_used" && typeof next === "number"
@@ -357,6 +387,7 @@ export default function PosPage() {
         pendingAdd,
         (): AddLinesRequest => ({ ...command(), lines: toLineIns(draft) }),
         (body) => api.addLines(till.token, order.id, body),
+        queue.add(order),
       );
       update(order.id, (p) => ({ ...p, order: updated }));
       setDraft([]);
@@ -372,9 +403,17 @@ export default function PosPage() {
     setBusy("kitchen");
     setActionError(null);
     try {
-      const kitchen = await send(pendingKitchen, command, (body) =>
-        api.sendToKitchen(till.token, order.id, body),
+      const kitchen = await send(
+        pendingKitchen,
+        command,
+        (body) => api.sendToKitchen(till.token, order.id, body),
+        queue.kitchen(order),
       );
+      if (wasQueued(kitchen)) {
+        // Saved on the till: the panel says the ticket prints when the connection is back.
+        update(order.id, (p) => ({ ...p, order: kitchen.order, kitchen: undefined }));
+        return;
+      }
       // A replay doesn't say which lines that earlier send covered: ask the server.
       const fresh = kitchen.replayed
         ? await api.getOrder(till.token, order.id).catch(() => null)
@@ -416,8 +455,12 @@ export default function PosPage() {
           stripe_payment_intent_id: stripe?.intentId ?? null,
         }),
         (body) => api.payOrder(till.token, order.id, body),
+        queue.pay(order, pendingPay.current?.method ?? method),
       );
-      update(order.id, (p) => ({ ...p, order: withPayment(p.order, payment) }));
+      update(order.id, (p) => ({
+        ...p,
+        order: wasQueued(payment) ? payment.order : withPayment(p.order, payment),
+      }));
     } catch (err) {
       failed(err);
     } finally {
@@ -437,6 +480,7 @@ export default function PosPage() {
           pendingVoid,
           (): VoidRequest => ({ ...command(), reason, manager_pin: pin ?? null }),
           (body) => api.voidOrder(till.token, order.id, body),
+          queue.server(order, REFUSED.voidOrder),
         ),
       );
       if (voided) update(order.id, (p) => ({ ...p, order: withVoid(p.order, voided), voided }));
@@ -463,6 +507,7 @@ export default function PosPage() {
             manager_pin: pin ?? null,
           }),
           (body) => api.removeLines(till.token, order.id, body),
+          queue.remove(order, line),
         ),
       );
       if (updated) update(order.id, (p) => ({ ...p, order: updated }));
@@ -485,6 +530,7 @@ export default function PosPage() {
           pendingAdjust,
           (): AdjustRequest => ({ ...command(), id: ulid(), ...adj, manager_pin: pin ?? null }),
           (body) => api.adjust(till.token, order.id, body),
+          queue.adjust(order, adj.kind),
         ),
       );
       if (updated) update(order.id, (p) => ({ ...p, order: updated }));
@@ -500,8 +546,11 @@ export default function PosPage() {
     setBusy("adjust");
     setActionError(null);
     try {
-      const updated = await send(pendingUnadjust, command, (body) =>
-        api.removeAdjustment(till.token, order.id, adjustmentId, body),
+      const updated = await send(
+        pendingUnadjust,
+        command,
+        (body) => api.removeAdjustment(till.token, order.id, adjustmentId, body),
+        queue.unadjust(order, adjustmentId),
       );
       update(order.id, (p) => ({ ...p, order: updated }));
     } catch (err) {
@@ -529,6 +578,7 @@ export default function PosPage() {
             manager_pin: pin ?? null,
           }),
           (body) => api.refund(till.token, order.id, body),
+          queue.server(order, REFUSED.refund),
         ),
       );
       if (updated) {
@@ -544,15 +594,18 @@ export default function PosPage() {
 
   async function toggleSoldOut(item: TillMenuItem) {
     if (!till) return;
+    if (!online) return refuse(REFUSED.soldOut);
     setBusy("menu");
     setActionError(null);
     const title = item.is_available ? `Mark ${item.name} sold out` : `Put ${item.name} back on`;
     try {
       const done = await withApproval(title, (pin) =>
-        api.setAvailability(till.token, item.id, {
-          is_available: !item.is_available,
-          manager_pin: pin ?? null,
-        }),
+        offline.direct(REFUSED.soldOut, () =>
+          api.setAvailability(till.token, item.id, {
+            is_available: !item.is_available,
+            manager_pin: pin ?? null,
+          }),
+        ),
       );
       if (done) await loadMenu();
     } catch (err) {
@@ -620,7 +673,7 @@ export default function PosPage() {
     setShowTables(false);
     setBusy("open");
     try {
-      reset({ order: await api.getOrder(till.token, id) });
+      reset({ order: await offline.openOrder(id, () => api.getOrder(till.token, id)) });
     } catch (err) {
       failed(err);
     } finally {
@@ -656,15 +709,25 @@ export default function PosPage() {
           >
             Tables
           </button>
-          <ClockButton token={till.token} />
-          <DeliveryAppStart
-            value={appOrder}
-            onChange={setAppOrder}
-            disabled={busy !== null || order !== null || draft.length > 0 || unconfirmed}
-            check={(platform, code) =>
-              checkDeliveryCode(till.token, till.locationId, platform, code)
-            }
-          />
+          {online ? (
+            <ClockButton token={till.token} />
+          ) : (
+            <NeedsServerButton label="Clock" message={REFUSED.clock} />
+          )}
+          {online || appOrder ? (
+            <DeliveryAppStart
+              value={appOrder}
+              onChange={setAppOrder}
+              disabled={busy !== null || order !== null || draft.length > 0 || unconfirmed}
+              check={(platform, code) =>
+                offline.direct(REFUSED.deliveryApp, () =>
+                  checkDeliveryCode(till.token, till.locationId, platform, code),
+                )
+              }
+            />
+          ) : (
+            <NeedsServerButton label="From a delivery app" message={REFUSED.deliveryApp} />
+          )}
           <button
             onClick={() => setSoldOutMode((on) => !on)}
             aria-pressed={soldOutMode}
@@ -679,6 +742,7 @@ export default function PosPage() {
           {soldOutMode && (
             <span className="text-sm text-muted">Tap a dish to switch it off or back on.</span>
           )}
+          <TillSettings disabled={busy !== null} />
         </div>
         {!menu && !menuError && <p className="text-sm text-muted">Loading menu…</p>}
         {menuError && (
@@ -858,6 +922,12 @@ export default function PosPage() {
               </p>
             )}
 
+            {order && ticketWaiting(offlineState, order.id) && (
+              <p className="rounded-lg border border-amber-400 bg-amber-50 p-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
+                {KITCHEN_SAVED}
+              </p>
+            )}
+
             {!order ? (
               <button
                 onClick={placeOrder}
@@ -914,7 +984,10 @@ export default function PosPage() {
                     onPay={(method, amount, ref, tip) => void pay(method, amount, ref, tip)}
                     onStripe={
                       stripeOn
-                        ? (amount, tip) => setStripeCheckout({ paymentId: ulid(), amount, tip })
+                        ? (amount, tip) =>
+                            online
+                              ? setStripeCheckout({ paymentId: ulid(), amount, tip })
+                              : setActionError(REFUSED.card)
                         : undefined
                     }
                   />
@@ -986,8 +1059,12 @@ export default function PosPage() {
       )}
       {showReceipt && order && (
         <ReceiptDialog
-          load={() => api.receipt(till.token, order.id)}
-          print={() => api.printReceipt(till.token, order.id)}
+          load={() =>
+            offline.direct(REFUSED.receipt, () => api.receipt(till.token, order.id), order.id)
+          }
+          print={() =>
+            offline.direct(REFUSED.receipt, () => api.printReceipt(till.token, order.id), order.id)
+          }
           onClose={() => setShowReceipt(false)}
         />
       )}
@@ -996,11 +1073,16 @@ export default function PosPage() {
           amountCents={stripeCheckout.amount}
           tipCents={stripeCheckout.tip}
           start={() =>
-            api.stripeIntent(till.token, order.id, {
-              payment_id: stripeCheckout.paymentId,
-              amount_cents: stripeCheckout.amount,
-              tip_cents: stripeCheckout.tip,
-            })
+            offline.direct(
+              REFUSED.card,
+              () =>
+                api.stripeIntent(till.token, order.id, {
+                  payment_id: stripeCheckout.paymentId,
+                  amount_cents: stripeCheckout.amount,
+                  tip_cents: stripeCheckout.tip,
+                }),
+              order.id,
+            )
           }
           onPaid={(intentId) => {
             const { paymentId, amount, tip } = stripeCheckout;

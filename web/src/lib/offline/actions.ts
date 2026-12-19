@@ -30,8 +30,8 @@ export interface OfflineActions {
     o: RunOptions<B, R>,
     plan?: Plan<NoInfer<B>, Q>,
   ): Promise<R | Q>;
-  /** Something only the server can do: refused with a plain message while offline. */
-  direct<T>(what: string, call: () => Promise<T>, orderId?: string): Promise<T>;
+  /** Something only the server can do: refused, saying `refusal`, while offline. */
+  direct<T>(refusal: string, call: () => Promise<T>, orderId?: string): Promise<T>;
   menu(fetch: () => Promise<TillMenu>): Promise<TillMenu>;
   openOrders(fetch: () => Promise<OrderSummary[]>): Promise<OrderSummary[]>;
   tables(fetch: () => Promise<TableStatus[]>): Promise<TableStatus[]>;
@@ -56,7 +56,7 @@ export function offlineActions(gate: Gate): OfflineActions {
         () => runCommand(o),
         (till) => till.run(o, plan),
       ),
-    direct: (what, call, orderId) => via(call, (till) => till.direct(what, call, orderId)),
+    direct: (refusal, call, orderId) => via(call, (till) => till.direct(refusal, call, orderId)),
     menu: (fetch) => via(fetch, (till) => till.menu(fetch)),
     openOrders: (fetch) => via(fetch, (till) => till.openOrders(fetch)),
     tables: (fetch) => via(fetch, (till) => till.tables(fetch)),
