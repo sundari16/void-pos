@@ -10,6 +10,7 @@ from .catalog import MenuChange, MenuItem, MenuItemModifierGroup, Modifier, Modi
 from .crm import Customer
 from .delivery import Delivery
 from .event import Event, SyncCounter
+from .hub import HubDeviceCounter, HubKey, HubState, HubUpstreamEvent
 from .kitchen import KitchenStation, KitchenStationCategory
 from .loyalty import LoyaltyLedger
 from .marketing import Campaign, CampaignDelivery
@@ -35,6 +36,10 @@ __all__ = [
     "Event",
     "FeatureRequest",
     "FeatureRequestVote",
+    "HubDeviceCounter",
+    "HubKey",
+    "HubState",
+    "HubUpstreamEvent",
     "KitchenStation",
     "KitchenStationCategory",
     "Location",

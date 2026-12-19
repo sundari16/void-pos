@@ -14,6 +14,7 @@ from .api import (
     delivery_app_router,
     delivery_router,
     device_router,
+    hub_router,
     install_error_handlers,
     kitchen_router,
     marketing_router,
@@ -60,6 +61,7 @@ app.include_router(marketing_router)
 app.include_router(unsubscribe_router)
 app.include_router(social_router)
 app.include_router(rostering_router)
+app.include_router(hub_router)
 app.include_router(kitchen_router)
 
 
