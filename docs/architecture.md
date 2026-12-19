@@ -390,8 +390,10 @@ not folded into the order total in the open core. See `docs/delivery.md`.
   without the server: an on-device SQLite outbox drained through `/sync/push`, a pull
   through `/sync/pull`, and the server's projection and money math ported to TypeScript
   (see `mobile/README.md`). Still to come: direct printing from the till, and hub-mode relay
-  between tills when the internet is down ([hub-mode.md](hub-mode.md)). The web till still
-  needs the venue server.
+  between tills when the internet is down ([hub-mode.md](hub-mode.md)). The web till can
+  carry on through an outage of the API with the same engine, behind a per-till switch
+  ([offline-till.md](offline-till.md)), but its page still has to be loaded from the venue's
+  web server first.
 - **Hosting.** GCP is deferred until the project is commercial. Moving there means a
   print agent on a venue device (the cloud can't reach a LAN printer) and per-org limits
   on top of the location scoping that already exists.
