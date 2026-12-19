@@ -114,10 +114,14 @@ snippet has not been run here; adjust it to your `docker-compose.yml`):
     environment:
       VOIDPOS_DATABASE_URL: postgresql+psycopg://voidpos:${POSTGRES_PASSWORD}@db:5432/void_pos
     entrypoint: ["void-pos", "hub-sync", "--loop"]
+    healthcheck:
+      disable: true  # the image's health check asks for the API, which this service does not run
 ```
 
 By hand: `void-pos hub-pull`, `void-pos hub-push`, or `void-pos hub-sync` (both, once).
-All three are safe to run at any time, including while the loop is running.
+All three can be run at any time. Run while the loop is also sending, a batch may be sent
+twice: the upstream ignores the second copy, and the only effect is that
+`events_sent_total` counts it twice.
 
 ### 5. Point the tills at the box
 
@@ -189,8 +193,9 @@ from the box: `void-pos print-test`.
 
 **Copied to the box and kept in step:** the venue's details, tills, staff (with PIN hashes),
 tables, the whole menu (items, modifier groups, modifiers, the choices nested under a
-modifier, category selling hours), kitchen stations and the categories they make, customers
-(for the name on an order), and the orders and payments of the last few days.
+modifier, category selling hours), kitchen stations and the categories they make, the
+customers first recorded at this venue (for the name on an order), and the orders and
+payments of the last few days.
 
 **Stays upstream only, on purpose:**
 
@@ -208,8 +213,8 @@ modifier, category selling hours), kitchen stations and the categories they make
 ## Menu changes made upstream while the box was on its own
 
 The upstream is the master copy of the menu and every other piece of set-up. At the first
-refresh after the internet returns the box is made to match it: new prices, renamed or removed dishes, new staff,
-changed PINs, removed tables. Nothing needs doing by hand.
+refresh after the internet returns the box is made to match it: new prices, renamed or
+removed dishes, new staff, changed PINs, removed tables. Nothing needs doing by hand.
 
 What was already sold is not rewritten. Each line of an order carries the name, price and
 tax it was sold at, so a sale made on the box at yesterday's price is recorded upstream at
@@ -243,8 +248,9 @@ goes in the books, with the same rules it applies to any till.
 Whoever holds a venue's hub key can:
 
 - **read** that venue's set-up: its details, tills, staff names and roles, tables, kitchen
-  stations and printer addresses, the menu, its customers' names, phone numbers and email
-  addresses, and its orders and payments;
+  stations and printer addresses, the menu, the names, phone numbers and email addresses of
+  customers first recorded at this venue (and any the organisation keeps without a venue),
+  and the venue's orders and payments;
 - read the **hash** of each staff PIN and of each till's sign-in token (never the PIN or
   the token itself);
 - **send in** orders, payments, voids and refunds on behalf of that venue's tills. The
