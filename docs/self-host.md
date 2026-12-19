@@ -24,6 +24,8 @@ for the venue owner:
 - [Facebook and Instagram posts](social.md)
 - [Delivery-app orders typed into the till](delivery-app-orders.md)
 - [Kitchen stations: more than one kitchen printer](kitchen-stations.md)
+- [Keeping the till working when the server can't be reached](offline-till.md)
+- [Hub mode: an always-on box that keeps the venue running without the internet](hub-mode.md)
 
 ## Requirements
 

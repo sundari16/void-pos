@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..clock import as_aware, is_valid_timezone, utcnow
 from ..errors import Conflict, InvalidRequest, NotFound, Unauthorized
-from ..models import Device, Location, Order, Org, SyncCounter
+from ..models import Device, HubDeviceCounter, Location, Order, Org, SyncCounter
 
 # No 0/O, 1/I/L: codes are read off one screen and typed into another.
 PAIRING_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -169,7 +169,14 @@ def next_order_number(session: Session, device: Device) -> int:
     highest = session.scalar(
         select(func.max(Order.order_number)).where(Order.device_id == device.id)
     )
-    return max(device.order_number_start, (highest or 0) + 1)
+    # Only a hub box has rows here (docs/hub-mode.md): it holds just the venue's recent
+    # orders, so it also keeps where the upstream says this till's numbering carries on.
+    upstream = session.get(HubDeviceCounter, device.id)
+    return max(
+        device.order_number_start,
+        (highest or 0) + 1,
+        upstream.next_order_number if upstream is not None else 0,
+    )
 
 
 def authenticate_device(session: Session, token: str) -> Device | None:
